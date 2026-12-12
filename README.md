@@ -19,6 +19,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/VoidSupressed/LarpAni
 - Filter by `All` / `Free` / `Paid` / `Fav`, search with a debounce, footer shows the visible count
 - Long list with a single scrolling frame, no pagination
 - Add your own animation by asset id (any `rbxassetid://` link is cleaned down to the id)
+- Custom cards carry a small `×` next to the star: one click removes that emote and forgets its favourite
 
 **Packs**
 - Core movement bundles: run / walk / jump / fall / climb / swim / idle swapped inside the `Animate` script
@@ -31,7 +32,9 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/VoidSupressed/LarpAni
 - Notification position: 4 corners, 4 edges, or inside the syde window
 - Watcher toggle, add-by-id, clear custom emotes, forget ignored ids
 - Discord / GitHub buttons
-- Storage controls: save everything, save / load / autoload the interface theme, reload saved settings, reset hub data
+- Storage controls: save everything, save / load / autoload the interface theme
+- Reload saved settings without restarting, reset hub data (keeps `System/`)
+- Copy the whole config to the clipboard as json, paste it back to merge it
 
 **Watcher**
 - Detects any animation that is not already in the list and shows a notification
@@ -54,6 +57,7 @@ LarpAnimations/
     selected.json      the movement pack in use
   Configs/
     hub.json           preview mode, toggles, speed, notification slot
+    import.json        optional, used by Paste Config when there is no clipboard
   System/
     interface.json     syde theme (element flags + drawer values)
     SettingsConfig.lua theme drawer values, syde's own format
@@ -65,6 +69,8 @@ LarpAnimations/
 The hub reads those files on boot, so favourites, custom emotes, the chosen pack and every toggle survive a rejoin.
 
 `System/` is the interface side: it is meant for theme tweaks. Save it with **Save Interface**, and turn **Interface Autoload** on to have it applied automatically at boot.
+
+**Copy Config To Clipboard** packs custom emotes, favourites, the equipped pack and every toggle into one json. **Paste Config From Clipboard** merges it — executors without a clipboard reader can drop the same json at `Configs/import.json` instead.
 
 ---
 

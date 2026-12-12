@@ -1015,13 +1015,24 @@ local function rebuildGrids()
 	end
 end
 
-function Hub.addEmote(id, name)
+function Hub.addEmote(id, name, silent)
 	id = cleanId(id)
 	if id == "" then return end
 
+	-- "507770239", "rbxassetid://507770239" and plain junk all land here, so a
+	-- short id is almost always a paste mistake and would only cost a bad card
+	if #id < 5 then
+		if silent ~= true then
+			toast("That doesn't look like an asset id")
+		end
+		return
+	end
+
 	for _, emote in ipairs(Hub.emotes) do
 		if emote.A == id then
-			toast("Already in the list")
+			if silent ~= true then
+				toast("Already in the list")
+			end
 			return
 		end
 	end
@@ -1031,6 +1042,10 @@ function Hub.addEmote(id, name)
 	rememberAnim(id)
 	rebuildGrids()
 	Persist.save("emotes")
+
+	if silent == true then
+		return entry
+	end
 
 	-- glide back to the top so the new card is actually in view
 	task.defer(function()
@@ -1048,6 +1063,31 @@ function Hub.addEmote(id, name)
 
 	toast("Added  " .. itemName(entry))
 	return entry
+end
+
+-- only emotes added by id can leave the list; the default ones are always there
+function Hub.removeEmote(id)
+	id = cleanId(id)
+	if id == "" then return false end
+
+	for index, emote in ipairs(Hub.emotes) do
+		if emote.A == id and itemValue(emote) == "Custom" then
+			table.remove(Hub.emotes, index)
+			Hub.favorites[emote] = nil
+
+			local order = {}
+			for _, other in ipairs(Hub.favOrder) do
+				if other ~= emote then table.insert(order, other) end
+			end
+			Hub.favOrder = order
+
+			Persist.save("emotes")
+			rebuildGrids()
+			toast("Removed  " .. itemName(emote))
+			return true
+		end
+	end
+	return false
 end
 
 function Hub.ignoreEmote(id)
@@ -2165,6 +2205,21 @@ function CardGrid:buildCard(item, order, template, angleOffset)
 		end
 	end)
 
+	-- custom emotes get a remove button next to the star, everything else does not
+	if itemValue(item) == "Custom" then
+		local remove = button(card, {
+			Text = "×", TextSize = 15, Weight = WEIGHT.Bold,
+			Color = COLORS.black, Transparency = 1,
+			TextColor = Color3.fromRGB(150, 150, 150),
+			Position = UDim2.new(1, -47, 0, 8),
+			Size = UDim2.new(0, 18, 0, 18),
+			Radius = 6,
+		})
+		remove.Activated:Connect(function()
+			Hub.removeEmote(item.A)
+		end)
+	end
+
 	-- divider
 	local divider = Instance.new("Frame")
 	divider.BackgroundColor3 = Color3.new(1, 1, 1)
@@ -2997,6 +3052,146 @@ settingsTab:Button({
 	end,
 })
 
+--------------------------------------------------------------------------------
+-- one json blob holds everything worth carrying to another account
+--------------------------------------------------------------------------------
+
+local function exportConfig()
+	local payload = {
+		app = APP_NAME,
+		version = APP_VERSION,
+		emotes = {},
+		favorites = {},
+		ignored = {},
+		pack = itemKey(Hub.equipped) or "",
+		settings = {
+			mode = Hub.settings.mode,
+			spin = Hub.settings.spin,
+			stopOnMove = Hub.settings.stopOnMove,
+			speed = Hub.settings.speed,
+			watch = Hub.settings.watch,
+			notifyPos = Hub.settings.notifyPos,
+		},
+	}
+
+	for _, emote in ipairs(Hub.emotes) do
+		if itemValue(emote) == "Custom" then
+			table.insert(payload.emotes, { A = emote.A, N = itemName(emote) })
+		end
+	end
+
+	for _, item in ipairs(Hub.favOrder) do
+		local key = itemKey(item)
+		if key and Hub.favorites[item] then table.insert(payload.favorites, key) end
+	end
+
+	for id in pairs(ignoredByUser) do
+		table.insert(payload.ignored, tostring(id))
+	end
+
+	local ok, json = pcall(function() return HttpService:JSONEncode(payload) end)
+	if not ok or type(json) ~= "string" then
+		toast("Could not build the config")
+		return
+	end
+
+	if type(setclipboard) ~= "function" then
+		toast("This executor has no clipboard")
+		return
+	end
+	pcall(setclipboard, json)
+	toast("Config copied  ·  " .. #json .. " chars")
+end
+
+local function applyImportedConfig(data)
+	if type(data) ~= "table" then return false end
+
+	local added = 0
+	for _, entry in ipairs(type(data.emotes) == "table" and data.emotes or {}) do
+		if type(entry) == "table" and entry.A then
+			local name = type(entry.N) == "string" and entry.N or nil
+			if Hub.addEmote(entry.A, name, true) then added = added + 1 end
+		end
+	end
+
+	local order = {}
+	for _, key in ipairs(type(data.favorites) == "table" and data.favorites or {}) do
+		local item = findItemByKey(key)
+		if item then
+			Hub.favorites[item] = true
+			table.insert(order, item)
+		end
+	end
+	if #order > 0 then Hub.favOrder = order end
+
+	for _, id in ipairs(type(data.ignored) == "table" and data.ignored or {}) do
+		id = cleanId(id)
+		if id ~= "" then
+			ignoredByUser[id] = true
+			rememberAnim(id)
+		end
+	end
+
+	if type(data.pack) == "string" and data.pack ~= "" then
+		Persist.pendingPack = data.pack
+		local pack = findItemByKey(data.pack)
+		if pack then pcall(setBundle, pack, true) end
+	end
+
+	if type(data.settings) == "table" then
+		Persist.applyConfig({ settings = data.settings }, true)
+	end
+
+	Persist.save("emotes")
+	Persist.save("packs")
+	Persist.save("configs")
+	rebuildGrids()
+	Notify.relayout(true)
+	return true, added
+end
+
+settingsTab:Button({
+	Title = "Copy Config To Clipboard",
+	Description = "custom emotes, favourites, pack and toggles as one json",
+	Type = "Default",
+	CallBack = exportConfig,
+})
+
+settingsTab:Button({
+	Title = "Paste Config From Clipboard",
+	Description = "merges the json above, no restart needed",
+	Type = "Default",
+	CallBack = function()
+		local text
+		if type(getclipboard) == "function" then
+			local ok, value = pcall(getclipboard)
+			if ok and type(value) == "string" and value ~= "" then text = value end
+		end
+		-- executors without a clipboard reader can drop the file instead
+		if not text and type(readfile) == "function" and isfile(FS.configs .. "/import.json") then
+			local ok, value = pcall(readfile, FS.configs .. "/import.json")
+			if ok and type(value) == "string" and value ~= "" then text = value end
+		end
+		if not text then
+			toast("Clipboard empty  ·  or drop Configs/import.json")
+			return
+		end
+
+		local ok, data = pcall(function() return HttpService:JSONDecode(text) end)
+		if not ok or type(data) ~= "table" then
+			toast("That json is not a hub config")
+			return
+		end
+
+		local applied, added = applyImportedConfig(data)
+		if applied then
+			toast("Config imported  ·  " .. tostring(added or 0) .. " emotes")
+		else
+			toast("Could not import that config")
+		end
+	end,
+})
+
 settingsTab:Button({
 	Title = "Reload Saved Settings",
 	Description = "re-applies Configs/hub.json without restarting",
@@ -3054,7 +3249,9 @@ settingsTab:Button({
 			FS.packs .. "/selected.json",
 			FS.configs .. "/hub.json",
 		}) do
-			pcall(delfile, file)
+			if type(delfile) == "function" then
+				pcall(delfile, file)
+			end
 		end
 
 		rebuildGrids()
@@ -3245,6 +3442,7 @@ local api = {
 	render = refreshStyles,
 	play = playEmote,
 	add = Hub.addEmote,
+	remove = Hub.removeEmote,
 	ignore = Hub.ignoreEmote,
 	notify = Notify.spawn,
 	destroy = getgenv().LarpAnimationsCleanup,
