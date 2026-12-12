@@ -22,6 +22,8 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/VoidSupressed/LarpAni
 - Long list with a single scrolling frame, no pagination
 - Add your own animation by asset id (any `rbxassetid://` link is cleaned down to the id)
 - Custom cards carry a small `×` next to the star: one click removes that emote and forgets its favourite
+- **Right-click a card for per-emote settings**: bind a key, pin a default speed, turn loop on or off, rename it, copy its id, reset everything — or remove a custom emote from there
+- A bound emote shows its key in the corner of the card and fires from anywhere in-game while nothing is typing
 
 **Packs**
 - Core movement bundles: run / walk / jump / fall / climb / swim / idle swapped inside the `Animate` script
@@ -47,7 +49,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/VoidSupressed/LarpAni
 - Floats at the bottom center of the screen whenever an emote is running
 - Live 3D preview of the emote, with a `LIVE` / `PAUSED` badge
 - Progress bar with elapsed / total time for the current cycle
-- Speed slider (`0.25×` – `2×`) that also drives the card previews
+- Speed slider (`0.25×` – `2×`); it edits the playing emote's own speed when one is pinned
 - `Loop`, `Pause`, `Restart`, previous / next emote, favourite, copy id, and a big `STOP`
 - The `×` dismisses the bar for that emote without stopping it; a new emote brings it back
 - Scales itself down on narrow screens and follows the compact syde card styling
@@ -64,6 +66,7 @@ LarpAnimations/
     custom.json        custom emotes you added by id
     favorites.json     starred cards, newest first
     ignored.json       ids you tapped Ignore on
+    settings.json      per-emote bind, default speed, loop and name
   Packs/
     selected.json      the movement pack in use
   Configs/
@@ -105,7 +108,7 @@ The hub reads those files on boot, so favourites, custom emotes, the chosen pack
 
 Hub de emotes/animações para Roblox, 100% construído em cima da lib **syde**.
 
-- **Emotes**: cards com preview 3D do seu personagem, favoritos (mais recente primeiro), filtros, busca, adicionar por id
+- **Emotes**: cards com preview 3D do seu personagem, favoritos (mais recente primeiro), filtros, busca, adicionar por id, e **botão direito no card** para bind de tecla, velocidade padrão, loop, renomear e remover
 - **Packs**: troca os ids de run/walk/jump/fall/climb/swim/idle dentro do `Animate`, com botão de restaurar os padrões
 - **Configs**: modelo do preview, spin, stop on move, loop, velocidade, posição da notificação, watcher, e toda a parte de armazenamento
 - **Barra de playback**: flutua no bottom center enquanto um emote toca, com preview 3D ao vivo, progresso, slider de velocidade, loop, pause, restart, anterior/próximo, favorito, copiar id e o botão STOP. O `×` esconde a barra sem parar o emote; o próximo emote traz ela de volta.

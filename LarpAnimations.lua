@@ -330,7 +330,8 @@ local function teardownPrevious()
 	local core = (gethui and gethui()) or game:GetService("CoreGui")
 	for _, child in ipairs(core:GetChildren()) do
 		if child.Name == "sydeUILoader" or child.Name == APP_NAME .. "_BootError"
-			or child.Name == APP_NAME .. "_Overlay" then
+			or child.Name == APP_NAME .. "_Overlay"
+			or child.Name == APP_NAME .. "_Config" then
 			pcall(function() child:Destroy() end)
 		elseif child:FindFirstChild("sydeUILoader") then
 			for _, note in ipairs(child:GetDescendants()) do
@@ -940,6 +941,139 @@ local function previewAnimId(item)
 end
 
 ---------------------------------------------------------------------
+-- EMOTE SETTINGS  (per-emote bind / speed / loop / name)
+---------------------------------------------------------------------
+
+-- the right-click panel writes into this table, keyed by asset id so a
+-- setting survives renames, reorders and reloads
+local EmoteConfig = {
+	data = {},
+	capturing = false,
+	path = FS.emotes .. "/settings.json",
+}
+
+-- the card badge has room for seven characters and nothing else
+local KEY_SHORT = {
+	LeftShift = "LSHIFT", RightShift = "RSHIFT",
+	LeftControl = "LCTRL", RightControl = "RCTRL",
+	LeftAlt = "LALT", RightAlt = "RALT",
+	LeftMeta = "LMETA", RightMeta = "RMETA",
+	Backspace = "BKSP", Delete = "DEL", Return = "ENTER",
+	CapsLock = "CAPS", Space = "SPACE", Escape = "ESC",
+}
+
+local function bindKeyCode(name)
+	if type(name) ~= "string" or name == "" then return nil end
+	local ok, key = pcall(function() return Enum.KeyCode[name] end)
+	if ok and key and key ~= Enum.KeyCode.Unknown then return key end
+	return nil
+end
+
+local function configFor(item, create)
+	if not item then return nil end
+	local key = itemKey(item)
+	if not key then return nil end
+	local config = EmoteConfig.data[key]
+	if not config and create then
+		config = {}
+		EmoteConfig.data[key] = config
+	end
+	return config
+end
+EmoteConfig.configFor = configFor
+
+-- readers used all over the script: card previews, playEmote and the bar
+function EmoteConfig.speedOf(item)
+	local config = configFor(item)
+	if config and type(config.speed) == "number" then return config.speed end
+	return Hub.settings.speed
+end
+
+function EmoteConfig.hasSpeed(item)
+	local config = configFor(item)
+	return config ~= nil and type(config.speed) == "number"
+end
+
+function EmoteConfig.loopOf(item)
+	local config = configFor(item)
+	if config and type(config.loop) == "boolean" then return config.loop end
+	return Hub.settings.loop ~= false
+end
+
+function EmoteConfig.hasLoop(item)
+	local config = configFor(item)
+	return config ~= nil and type(config.loop) == "boolean"
+end
+
+function EmoteConfig.bindOf(item)
+	local config = configFor(item)
+	return config and bindKeyCode(config.bind) or nil
+end
+
+function EmoteConfig.bindLabel(item)
+	local key = EmoteConfig.bindOf(item)
+	return key and key.Name or nil
+end
+
+function EmoteConfig.shortLabel(item)
+	local key = EmoteConfig.bindOf(item)
+	if not key then return nil end
+	local name = KEY_SHORT[key.Name] or string.upper(key.Name)
+	if #name > 7 then name = string.sub(name, 1, 7) end
+	return name
+end
+
+function EmoteConfig.itemForBind(key)
+	if not key or key == Enum.KeyCode.Unknown then return nil end
+	for _, item in ipairs(Hub.emotes) do
+		local bound = EmoteConfig.bindOf(item)
+		if bound and bound == key then return item end
+	end
+	return nil
+end
+
+-- takes one record exactly as it is stored on disk, so the boot loader and
+-- the config importer agree on what a valid entry looks like
+function EmoteConfig.applyRecord(key, raw)
+	if type(key) ~= "string" or type(raw) ~= "table" then return false end
+
+	local config = {}
+	if bindKeyCode(raw.bind) then config.bind = raw.bind end
+	if type(raw.speed) == "number" then
+		config.speed = math.clamp(math.floor(raw.speed * 20 + 0.5) / 20, 0.25, 2)
+	end
+	if type(raw.loop) == "boolean" then config.loop = raw.loop end
+	if type(raw.name) == "string" and raw.name ~= "" then config.name = raw.name end
+
+	if not next(config) then
+		EmoteConfig.data[key] = nil
+		return false
+	end
+
+	EmoteConfig.data[key] = config
+
+	local item = findItemByKey(key)
+	if item and config.name then
+		-- `base` is the name before the first rename, kept so RESET can
+		-- restore it even when the custom name was already saved to disk
+		config.base = type(raw.base) == "string" and raw.base or item.N
+		item.N = config.name
+	end
+
+	return true
+end
+
+do
+	local data = Storage.read(EmoteConfig.path)
+	local saved = type(data) == "table" and data.emotes or nil
+	if type(saved) == "table" then
+		for key, raw in pairs(saved) do
+			EmoteConfig.applyRecord(key, raw)
+		end
+	end
+end
+
+---------------------------------------------------------------------
 -- ANIMATION PLUMBING
 ---------------------------------------------------------------------
 
@@ -1012,12 +1146,12 @@ local function playEmote(item, quiet)
 	end
 
 	track.Priority = Enum.AnimationPriority.Action4
-	track.Looped = Hub.settings.loop ~= false
+	track.Looped = EmoteConfig.loopOf(item)
 	playbackPaused = false
 	-- flagged before playing so the watcher knows it came from the hub
 	Hub.ownTracks[track] = true
 	track:Play(0.2)
-	track:AdjustSpeed(Hub.settings.speed)
+	track:AdjustSpeed(EmoteConfig.speedOf(item))
 
 	Hub.playing = { item = item, track = track }
 
@@ -1347,7 +1481,8 @@ local function attachPreview(viewport, template, item, angleOffset)
 			track.Looped = true
 			track.Priority = Enum.AnimationPriority.Action4
 			track:Play(0.2)
-			track:AdjustSpeed(Hub.settings.speed)
+			-- the preview honours the emote's own speed when one is pinned
+			track:AdjustSpeed(EmoteConfig.speedOf(item))
 		end
 	end
 
@@ -1355,31 +1490,196 @@ local function attachPreview(viewport, template, item, angleOffset)
 		model = model,
 		viewport = viewport,
 		angle = angleOffset or 0,
+		item = item,
 	})
 end
 
--- one speed controls the real track, the card previews and the playback bar
+-- the global default: emotes with their own pinned speed keep it
 local function applySpeed(value)
 	value = math.clamp(tonumber(value) or 1, 0.25, 2)
 	value = math.floor(value * 20 + 0.5) / 20
 	Hub.settings.speed = value
 
-	if Hub.playing and not playbackPaused then
+	if Hub.playing and not playbackPaused and not EmoteConfig.hasSpeed(Hub.playing.item) then
 		pcall(function() Hub.playing.track:AdjustSpeed(value) end)
 	end
 
 	for _, entry in ipairs(livePreviews) do
-		for _, descendant in ipairs(entry.model:GetDescendants()) do
-			if descendant:IsA("Animator") then
-				for _, track in ipairs(descendant:GetPlayingAnimationTracks()) do
-					pcall(function() track:AdjustSpeed(value) end)
-				end
-			end
-		end
+		EmoteConfig.applyToPreview(entry, EmoteConfig.speedOf(entry.item))
 	end
 
 	Persist.save("configs")
 	return value
+end
+
+---------------------------------------------------------------------
+-- EMOTE SETTINGS: WRITES
+---------------------------------------------------------------------
+
+-- every change has to land on the live track and on the matching card
+-- previews at the same time, then repaint whatever shows that value
+function EmoteConfig.changed(item)
+	refreshStyles()
+	if EmoteConfig.onChanged then
+		pcall(EmoteConfig.onChanged, item)
+	end
+end
+
+function EmoteConfig.snapshot()
+	local out = {}
+	for key, config in pairs(EmoteConfig.data) do
+		out[key] = {
+			bind = config.bind,
+			speed = config.speed,
+			loop = config.loop,
+			name = config.name,
+			base = config.base,
+		}
+	end
+	return out
+end
+
+function EmoteConfig.saveFile()
+	Storage.write(EmoteConfig.path, { emotes = EmoteConfig.snapshot() })
+end
+
+function EmoteConfig.save()
+	Persist.save("emotesettings")
+end
+
+SAVE_JOBS.emotesettings = EmoteConfig.saveFile
+
+function EmoteConfig.applyToPreview(entry, speed)
+	if not entry or not entry.model then return end
+	for _, descendant in ipairs(entry.model:GetDescendants()) do
+		if descendant:IsA("Animator") then
+			for _, track in ipairs(descendant:GetPlayingAnimationTracks()) do
+				pcall(function() track:AdjustSpeed(speed) end)
+			end
+		end
+	end
+end
+
+function EmoteConfig.setSpeed(item, value)
+	local config = configFor(item, true)
+	if not config then return end
+
+	value = math.clamp(tonumber(value) or 1, 0.25, 2)
+	value = math.floor(value * 20 + 0.5) / 20
+	config.speed = value
+
+	for _, entry in ipairs(livePreviews) do
+		if entry.item == item then EmoteConfig.applyToPreview(entry, value) end
+	end
+	if Hub.playing and Hub.playing.item == item and not playbackPaused then
+		pcall(function() Hub.playing.track:AdjustSpeed(value) end)
+	end
+
+	EmoteConfig.save()
+	EmoteConfig.changed(item)
+end
+
+-- drop the pinned speed so the emote follows the global slider again
+function EmoteConfig.clearSpeed(item)
+	local config = configFor(item)
+	if config then config.speed = nil end
+
+	local speed = EmoteConfig.speedOf(item)
+	for _, entry in ipairs(livePreviews) do
+		if entry.item == item then EmoteConfig.applyToPreview(entry, speed) end
+	end
+	if Hub.playing and Hub.playing.item == item and not playbackPaused then
+		pcall(function() Hub.playing.track:AdjustSpeed(speed) end)
+	end
+
+	EmoteConfig.save()
+	EmoteConfig.changed(item)
+end
+
+function EmoteConfig.setLoop(item, value)
+	local config = configFor(item, true)
+	if not config then return end
+
+	config.loop = value and true or false
+	if Hub.playing and Hub.playing.item == item then
+		pcall(function() Hub.playing.track.Looped = config.loop end)
+	end
+
+	EmoteConfig.save()
+	EmoteConfig.changed(item)
+end
+
+function EmoteConfig.setBind(item, key)
+	local config = configFor(item, true)
+	if not config then return end
+
+	if key then
+		-- one key fires one emote: stealing it clears the previous owner
+		for otherKey, other in pairs(EmoteConfig.data) do
+			if otherKey ~= itemKey(item) and other.bind == key.Name then
+				other.bind = nil
+			end
+		end
+		config.bind = key.Name
+	else
+		config.bind = nil
+	end
+
+	EmoteConfig.save()
+	EmoteConfig.changed(item)
+end
+
+function EmoteConfig.rename(item, name)
+	local config = configFor(item, true)
+	if not config then return end
+
+	name = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if #name > 32 then name = string.sub(name, 1, 32) end
+
+	if name == "" then
+		if config.base then item.N = config.base end
+		config.base = nil
+		config.name = nil
+	else
+		if not config.base then config.base = item.N end
+		item.N = name
+		config.name = name
+	end
+
+	EmoteConfig.save()
+	EmoteConfig.changed(item)
+end
+
+function EmoteConfig.reset(item)
+	local key = itemKey(item)
+	local config = key and EmoteConfig.data[key]
+	if config and config.base then item.N = config.base end
+	if key then EmoteConfig.data[key] = nil end
+
+	local speed = EmoteConfig.speedOf(item)
+	for _, entry in ipairs(livePreviews) do
+		if entry.item == item then EmoteConfig.applyToPreview(entry, speed) end
+	end
+	if Hub.playing and Hub.playing.item == item then
+		pcall(function()
+			Hub.playing.track.Looped = EmoteConfig.loopOf(item)
+			if not playbackPaused then Hub.playing.track:AdjustSpeed(speed) end
+		end)
+	end
+
+	EmoteConfig.save()
+	EmoteConfig.changed(item)
+end
+
+function EmoteConfig.resetAll()
+	for key, config in pairs(EmoteConfig.data) do
+		if config.base then
+			local item = findItemByKey(key)
+			if item then item.N = config.base end
+		end
+	end
+	EmoteConfig.data = {}
+	EmoteConfig.saveFile()
 end
 
 ---------------------------------------------------------------------
@@ -2097,6 +2397,7 @@ function CardGrid.new(options)
 
 	self.getItems = options.getItems
 	self.onActivate = options.onActivate
+	self.onSecondary = options.onSecondary
 	self.isActive = options.isActive
 	self.showPrice = options.showPrice ~= false
 	self.columns = 3
@@ -2247,6 +2548,27 @@ function CardGrid:buildCard(item, order, template, angleOffset)
 		attachPreview(viewport, template, item, angleOffset)
 	end
 
+	-- bound key badge, bottom-left of the preview
+	local chip = label(preview, {
+		Text = "", TextSize = 9, Weight = WEIGHT.Bold,
+		Color = ACCENT,
+		Align = Enum.TextXAlignment.Center,
+		VAlign = Enum.TextYAlignment.Center,
+		Position = UDim2.new(0, 6, 1, -19),
+		Size = UDim2.fromOffset(42, 13),
+	})
+	chip.BackgroundColor3 = Color3.fromRGB(8, 8, 10)
+	chip.BackgroundTransparency = 0.15
+	chip.ZIndex = 4
+	chip.Visible = false
+	corner(chip, 4)
+
+	local boundLabel = EmoteConfig.shortLabel(item)
+	if boundLabel then
+		chip.Text = boundLabel
+		chip.Visible = true
+	end
+
 	-- favourite star
 	local fav = button(card, {
 		Text = "★", TextSize = 15, Weight = WEIGHT.Bold,
@@ -2334,6 +2656,13 @@ function CardGrid:buildCard(item, order, template, angleOffset)
 		end
 	end)
 
+	-- right click opens the per-emote settings panel
+	card.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton2 and self.onSecondary then
+			self.onSecondary(item, card)
+		end
+	end)
+
 	self.mounted[#self.mounted + 1] = {
 		item = item,
 		card = card,
@@ -2342,6 +2671,7 @@ function CardGrid:buildCard(item, order, template, angleOffset)
 		inner = innerStroke,
 		title = titleLabel,
 		fav = fav,
+		chip = chip,
 		fresh = true,
 	}
 
@@ -2496,6 +2826,14 @@ function CardGrid:style()
 			TweenService:Create(entry.title, info, {
 				TextColor3 = active and ACCENT or COLORS.text,
 			}):Play()
+			if entry.title.Text ~= itemName(entry.item) then
+				entry.title.Text = itemName(entry.item)
+			end
+			if entry.chip then
+				local bound = EmoteConfig.shortLabel(entry.item)
+				entry.chip.Visible = bound ~= nil
+				if bound then entry.chip.Text = bound end
+			end
 			if entry.fav then
 				TweenService:Create(entry.fav, info, {
 					TextColor3 = Hub.favorites[entry.item] and COLORS.gold or Color3.fromRGB(150, 150, 150),
@@ -2810,6 +3148,11 @@ emoteGrid = CardGrid.new({
 		return Hub.playing ~= nil and Hub.playing.item == item
 	end,
 	onActivate = playEmote,
+	onSecondary = function(item, card)
+		if Hub.openEmoteConfig then
+			Hub.openEmoteConfig(item, card)
+		end
+	end,
 	emptyText = function()
 		if Hub.search ~= "" then
 			return ("nothing matches  \"%s\""):format(Hub.search)
@@ -3199,7 +3542,12 @@ local function buildPlaybackBar()
 	local function commitSpeed(input)
 		local width = math.max(1, speedTrack.AbsoluteSize.X)
 		local rel = math.clamp((input.Position.X - speedTrack.AbsolutePosition.X) / width, 0, 1)
-		applySpeed(SPEED_MIN + rel * (SPEED_MAX - SPEED_MIN))
+		local value = SPEED_MIN + rel * (SPEED_MAX - SPEED_MIN)
+		if PlaybackBar.item then
+			EmoteConfig.setSpeed(PlaybackBar.item, value)
+		else
+			applySpeed(value)
+		end
 		PlaybackBar.paintSpeed()
 	end
 
@@ -3248,11 +3596,13 @@ local function buildPlaybackBar()
 
 	-- wiring
 	loopBtn.Activated:Connect(function()
-		Hub.settings.loop = not Hub.settings.loop
-		if Hub.playing then
-			pcall(function() Hub.playing.track.Looped = Hub.settings.loop end)
+		local item = PlaybackBar.item
+		if item then
+			EmoteConfig.setLoop(item, not EmoteConfig.loopOf(item))
+		else
+			Hub.settings.loop = not Hub.settings.loop
+			Persist.save("configs")
 		end
-		Persist.save("configs")
 		PlaybackBar.paintLoop()
 	end)
 
@@ -3320,8 +3670,10 @@ function PlaybackBar.fit()
 end
 
 function PlaybackBar.paintSpeed()
+	local item = PlaybackBar.item
+	local value = item and EmoteConfig.speedOf(item) or Hub.settings.speed
 	local span = SPEED_MAX - SPEED_MIN
-	local ratio = math.clamp((Hub.settings.speed - SPEED_MIN) / span, 0, 1)
+	local ratio = math.clamp((value - SPEED_MIN) / span, 0, 1)
 	if PlaybackBar.speedFill then
 		PlaybackBar.speedFill.Size = UDim2.new(ratio, 0, 1, 0)
 	end
@@ -3329,13 +3681,15 @@ function PlaybackBar.paintSpeed()
 		PlaybackBar.speedKnob.Position = UDim2.new(ratio, 0, 0.5, 0)
 	end
 	if PlaybackBar.speedValue then
-		PlaybackBar.speedValue.Text = string.format("%.2f×", Hub.settings.speed)
+		PlaybackBar.speedValue.Text = string.format("%.2f×", value)
+		PlaybackBar.speedValue.TextColor3 = item and EmoteConfig.hasSpeed(item) and ACCENT or COLORS.sub
 	end
-	PlaybackBar.speedShown = Hub.settings.speed
+	PlaybackBar.speedShown = value
 end
 
 function PlaybackBar.paintLoop()
-	local on = Hub.settings.loop ~= false
+	local item = PlaybackBar.item
+	local on = item and EmoteConfig.loopOf(item) or Hub.settings.loop ~= false
 	if PlaybackBar.loopBtn then
 		PlaybackBar.loopBtn.TextColor3 = on and ACCENT or COLORS.sub
 		PlaybackBar.loopBtn.BackgroundColor3 = on
@@ -3345,7 +3699,7 @@ function PlaybackBar.paintLoop()
 		PlaybackBar.loopStroke.Color = on and ACCENT or Color3.new(1, 1, 1)
 		PlaybackBar.loopStroke.Transparency = on and 0.45 or 0.92
 	end
-	PlaybackBar.loopShown = Hub.settings.loop
+	PlaybackBar.loopShown = on
 end
 
 function PlaybackBar.paintPause()
@@ -3411,7 +3765,8 @@ function PlaybackBar.togglePause()
 	if not Hub.playing then return end
 	playbackPaused = not playbackPaused
 	pcall(function()
-		Hub.playing.track:AdjustSpeed(playbackPaused and 0 or Hub.settings.speed)
+		local resume = EmoteConfig.speedOf(Hub.playing.item)
+		Hub.playing.track:AdjustSpeed(playbackPaused and 0 or resume)
 	end)
 	PlaybackBar.paintPause()
 end
@@ -3547,10 +3902,14 @@ function PlaybackBar.tick()
 		end
 
 		PlaybackBar.paintProgress(track)
-		if PlaybackBar.speedShown ~= Hub.settings.speed then
+
+		local item = PlaybackBar.item
+		local wantSpeed = item and EmoteConfig.speedOf(item) or Hub.settings.speed
+		if PlaybackBar.speedShown ~= wantSpeed then
 			PlaybackBar.paintSpeed()
 		end
-		if PlaybackBar.loopShown ~= Hub.settings.loop then
+		local wantLoop = item and EmoteConfig.loopOf(item) or Hub.settings.loop ~= false
+		if PlaybackBar.loopShown ~= wantLoop then
 			PlaybackBar.paintLoop()
 		end
 		if PlaybackBar.pausedShown ~= playbackPaused then
@@ -3565,6 +3924,642 @@ buildPlaybackBar()
 table.insert(hubConnections, RunService.Heartbeat:Connect(function()
 	if hubRunning then
 		PlaybackBar.tick()
+	end
+end))
+
+---------------------------------------------------------------------
+-- EMOTE CONFIG POPUP  (right-click a card)
+---------------------------------------------------------------------
+
+-- the little window that right-click opens: bind, default speed, loop,
+-- name, copy id, reset and (for custom emotes) remove. Everything it
+-- writes goes through EmoteConfig, so the bar and the cards follow live.
+local EmoteConfigPanel = {
+	item = nil,
+	isOpen = false,
+	captureConn = nil,
+}
+
+local CONFIG_WIDTH = 344
+local CONFIG_HEIGHT = 262
+
+local function paintToggle(track, knob, textLabel, on)
+	if track then
+		track.BackgroundColor3 = on and ACCENT or Color3.fromRGB(45, 45, 48)
+	end
+	if knob then
+		TweenService:Create(knob,
+			TweenInfo.new(0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+			{ Position = UDim2.fromOffset(on and 24 or 4, 3) }):Play()
+	end
+	if textLabel then
+		textLabel.Text = on and "on" or "off"
+		textLabel.TextColor3 = on and ACCENT or COLORS.sub
+	end
+end
+
+local function buildConfigPanel()
+	local core = (gethui and gethui()) or game:GetService("CoreGui")
+
+	local gui = Instance.new("ScreenGui")
+	gui.Name = APP_NAME .. "_Config"
+	gui.ResetOnSpawn = false
+	gui.IgnoreGuiInset = true
+	gui.DisplayOrder = 62
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	gui.Parent = core
+
+	local panel = Instance.new("Frame")
+	panel.Name = "EmoteConfig"
+	panel.Size = UDim2.fromOffset(CONFIG_WIDTH, CONFIG_HEIGHT)
+	panel.Position = UDim2.fromOffset(0, 0)
+	panel.BackgroundColor3 = COLORS.card
+	panel.BorderSizePixel = 0
+	panel.Active = true
+	panel.Visible = false
+	panel.Parent = gui
+	corner(panel, 14)
+
+	local gradient = Instance.new("UIGradient")
+	gradient.Rotation = 90
+	gradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(27, 25, 29)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(13, 13, 15)),
+	})
+	gradient.Parent = panel
+
+	stroke(panel, 0.55, 1.2, ACCENT)
+
+	local scale = Instance.new("UIScale")
+	scale.Scale = 1
+	scale.Parent = panel
+
+	local heading = label(panel, {
+		Text = "EMOTE CONFIG", TextSize = 9, Weight = WEIGHT.Bold,
+		Color = COLORS.sub,
+		Position = UDim2.fromOffset(14, 8),
+		Size = UDim2.new(1, -70, 0, 12),
+	})
+	local nameLabel = label(panel, {
+		Text = "Emote", TextSize = 15, Weight = WEIGHT.SemiBold,
+		Color = COLORS.text,
+		Position = UDim2.fromOffset(14, 20),
+		Size = UDim2.new(1, -70, 0, 18),
+		Truncate = Enum.TextTruncate.AtEnd,
+	})
+
+	local closeBtn = button(panel, {
+		Text = "×", TextSize = 16, Color = COLORS.black, Transparency = 1,
+		TextColor = Color3.fromRGB(150, 150, 150),
+		Position = UDim2.new(1, -34, 0, 8),
+		Size = UDim2.fromOffset(22, 22), Radius = 6,
+	})
+
+	local function divider(y)
+		local line = Instance.new("Frame")
+		line.BackgroundColor3 = Color3.new(1, 1, 1)
+		line.BackgroundTransparency = 0.9
+		line.BorderSizePixel = 0
+		line.Position = UDim2.new(0, 14, 0, y)
+		line.Size = UDim2.new(1, -28, 0, 1)
+		line.Parent = panel
+		return line
+	end
+
+	local function rowLabel(text, y)
+		return label(panel, {
+			Text = text, TextSize = 10, Weight = WEIGHT.Bold,
+			Color = COLORS.sub,
+			Position = UDim2.fromOffset(14, y),
+			Size = UDim2.fromOffset(82, 26),
+			VAlign = Enum.TextYAlignment.Center,
+		})
+	end
+
+	divider(45)
+
+	-- name
+	rowLabel("NAME", 54)
+	local nameBox = Instance.new("TextBox")
+	nameBox.Name = "Name"
+	nameBox.Position = UDim2.fromOffset(100, 54)
+	nameBox.Size = UDim2.new(1, -114, 0, 26)
+	nameBox.BackgroundColor3 = COLORS.inner
+	nameBox.BorderSizePixel = 0
+	nameBox.Text = ""
+	nameBox.PlaceholderText = "emote name"
+	nameBox.PlaceholderColor3 = COLORS.dim
+	nameBox.TextColor3 = COLORS.text
+	nameBox.TextSize = 12
+	nameBox.FontFace = fontFace(WEIGHT.Medium)
+	nameBox.TextXAlignment = Enum.TextXAlignment.Left
+	nameBox.ClearTextOnFocus = false
+	nameBox.Parent = panel
+	corner(nameBox, 8)
+	local nameStroke = stroke(nameBox, 0.9, 1)
+	local namePad = Instance.new("UIPadding")
+	namePad.PaddingLeft = UDim.new(0, 9)
+	namePad.PaddingRight = UDim.new(0, 9)
+	namePad.Parent = nameBox
+
+	-- bind
+	rowLabel("BIND", 88)
+	local bindBtn = button(panel, {
+		Text = "unbound", TextSize = 11, Color = COLORS.inner,
+		TextColor = COLORS.sub,
+		Position = UDim2.fromOffset(100, 88),
+		Size = UDim2.fromOffset(196, 26), Radius = 8,
+	})
+	local bindStroke = stroke(bindBtn, 0.9, 1)
+	local clearBind = button(panel, {
+		Text = "×", TextSize = 14, Color = COLORS.black, Transparency = 1,
+		TextColor = Color3.fromRGB(140, 140, 140),
+		Position = UDim2.fromOffset(302, 88),
+		Size = UDim2.fromOffset(26, 26), Radius = 7,
+	})
+
+	-- default speed
+	rowLabel("SPEED", 122)
+	local speedHit = button(panel, {
+		Text = "", Color = COLORS.inner, Transparency = 1,
+		Position = UDim2.fromOffset(100, 122),
+		Size = UDim2.fromOffset(170, 26), Radius = 8,
+	})
+	local speedTrack = Instance.new("Frame")
+	speedTrack.Name = "SpeedTrack"
+	speedTrack.Position = UDim2.new(0, 0, 0.5, -2)
+	speedTrack.Size = UDim2.new(1, 0, 0, 4)
+	speedTrack.BackgroundColor3 = Color3.fromRGB(32, 32, 35)
+	speedTrack.BorderSizePixel = 0
+	speedTrack.Parent = speedHit
+	corner(speedTrack, 2)
+
+	local speedFill = Instance.new("Frame")
+	speedFill.Size = UDim2.new(0, 0, 1, 0)
+	speedFill.BackgroundColor3 = ACCENT
+	speedFill.BorderSizePixel = 0
+	speedFill.Parent = speedTrack
+	corner(speedFill, 2)
+
+	local speedKnob = Instance.new("Frame")
+	speedKnob.AnchorPoint = Vector2.new(0.5, 0.5)
+	speedKnob.Position = UDim2.new(0, 0, 0.5, 0)
+	speedKnob.Size = UDim2.fromOffset(12, 12)
+	speedKnob.BackgroundColor3 = Color3.new(1, 1, 1)
+	speedKnob.BorderSizePixel = 0
+	speedKnob.ZIndex = 3
+	speedKnob.Parent = speedTrack
+	corner(speedKnob, 6)
+	stroke(speedKnob, 0.35, 1, ACCENT)
+
+	local speedValue = button(panel, {
+		Text = "1.00×", TextSize = 11, Color = COLORS.black, Transparency = 1,
+		TextColor = COLORS.sub,
+		Position = UDim2.fromOffset(274, 122),
+		Size = UDim2.fromOffset(56, 26), Radius = 7,
+	})
+
+	-- loop
+	rowLabel("LOOP", 156)
+	local switchTrack = button(panel, {
+		Text = "", Color = Color3.fromRGB(45, 45, 48),
+		Position = UDim2.fromOffset(100, 156),
+		Size = UDim2.fromOffset(44, 22), Radius = 11,
+	})
+	local switchKnob = Instance.new("Frame")
+	switchKnob.Name = "Knob"
+	switchKnob.Position = UDim2.fromOffset(4, 3)
+	switchKnob.Size = UDim2.fromOffset(16, 16)
+	switchKnob.BackgroundColor3 = Color3.new(1, 1, 1)
+	switchKnob.BorderSizePixel = 0
+	switchKnob.Parent = switchTrack
+	corner(switchKnob, 8)
+
+	local switchText = label(panel, {
+		Text = "on", TextSize = 10, Weight = WEIGHT.Bold,
+		Color = ACCENT,
+		Position = UDim2.fromOffset(152, 156),
+		Size = UDim2.fromOffset(60, 22),
+	})
+
+	divider(190)
+
+	-- actions
+	local copyBtn = button(panel, {
+		Text = "COPY ID", TextSize = 9, Color = COLORS.inner,
+		TextColor = COLORS.text,
+		Position = UDim2.fromOffset(14, 198),
+		Size = UDim2.fromOffset(96, 28), Radius = 8,
+	})
+	local resetBtn = button(panel, {
+		Text = "RESET", TextSize = 9, Color = COLORS.inner,
+		TextColor = COLORS.text,
+		Position = UDim2.fromOffset(116, 198),
+		Size = UDim2.fromOffset(84, 28), Radius = 8,
+	})
+	local removeBtn = button(panel, {
+		Text = "REMOVE", TextSize = 9, Color = COLORS.inner,
+		TextColor = Color3.fromRGB(235, 110, 110),
+		Position = UDim2.fromOffset(206, 198),
+		Size = UDim2.fromOffset(96, 28), Radius = 8,
+	})
+
+	label(panel, {
+		Text = "click a value to reset it  ·  esc closes",
+		TextSize = 9, Weight = WEIGHT.Medium, Color = COLORS.dim,
+		Position = UDim2.fromOffset(14, 236),
+		Size = UDim2.new(1, -28, 0, 14),
+	})
+
+	EmoteConfigPanel.gui = gui
+	EmoteConfigPanel.root = panel
+	EmoteConfigPanel.scale = scale
+	EmoteConfigPanel.nameLabel = nameLabel
+	EmoteConfigPanel.nameBox = nameBox
+	EmoteConfigPanel.nameStroke = nameStroke
+	EmoteConfigPanel.bindBtn = bindBtn
+	EmoteConfigPanel.bindStroke = bindStroke
+	EmoteConfigPanel.clearBind = clearBind
+	EmoteConfigPanel.speedFill = speedFill
+	EmoteConfigPanel.speedKnob = speedKnob
+	EmoteConfigPanel.speedValue = speedValue
+	EmoteConfigPanel.switchTrack = switchTrack
+	EmoteConfigPanel.switchKnob = switchKnob
+	EmoteConfigPanel.switchText = switchText
+	EmoteConfigPanel.removeBtn = removeBtn
+
+	-- hover polish
+	local function hover(target, base, hot)
+		target.MouseEnter:Connect(function()
+			tween(target, { BackgroundColor3 = hot }, 0.14)
+		end)
+		target.MouseLeave:Connect(function()
+			tween(target, { BackgroundColor3 = base }, 0.2)
+		end)
+	end
+	hover(copyBtn, COLORS.inner, COLORS.cardHover)
+	hover(resetBtn, COLORS.inner, COLORS.cardHover)
+	hover(removeBtn, COLORS.inner, COLORS.cardHover)
+
+	closeBtn.MouseEnter:Connect(function()
+		closeBtn.TextColor3 = Color3.new(1, 1, 1)
+	end)
+	closeBtn.MouseLeave:Connect(function()
+		closeBtn.TextColor3 = Color3.fromRGB(150, 150, 150)
+	end)
+	closeBtn.Activated:Connect(function()
+		EmoteConfigPanel.close()
+	end)
+
+	-- drag by the header
+	local function attachDrag(surface)
+		surface.InputBegan:Connect(function(input)
+			if input.UserInputType ~= Enum.UserInputType.MouseButton1
+				and input.UserInputType ~= Enum.UserInputType.Touch then
+				return
+			end
+
+			local startPoint = input.UserInputType == Enum.UserInputType.Touch
+				and Vector2.new(input.Position.X, input.Position.Y)
+				or UserInputService:GetMouseLocation()
+			local startPos = panel.Position
+
+			local moveConn, endConn
+			moveConn = UserInputService.InputChanged:Connect(function(move)
+				local point
+				if move.UserInputType == Enum.UserInputType.MouseMovement then
+					point = UserInputService:GetMouseLocation()
+				elseif move.UserInputType == Enum.UserInputType.Touch then
+					point = Vector2.new(move.Position.X, move.Position.Y)
+				else
+					return
+				end
+				local delta = point - startPoint
+				panel.Position = UDim2.new(
+					startPos.X.Scale, startPos.X.Offset + delta.X,
+					startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+			end)
+			endConn = UserInputService.InputEnded:Connect(function(done)
+				if done.UserInputType ~= input.UserInputType then return end
+				if moveConn then moveConn:Disconnect() end
+				if endConn then endConn:Disconnect() end
+			end)
+		end)
+	end
+	attachDrag(panel)
+	attachDrag(heading)
+	attachDrag(nameLabel)
+
+	-- name edits
+	local function applyName()
+		local item = EmoteConfigPanel.item
+		if not item then return end
+		if nameBox.Text ~= itemName(item) then
+			EmoteConfig.rename(item, nameBox.Text)
+		end
+		EmoteConfigPanel.paint()
+	end
+	nameBox.FocusLost:Connect(applyName)
+
+	-- bind capture
+	bindBtn.Activated:Connect(function()
+		if EmoteConfig.capturing then
+			EmoteConfigPanel.stopCapture()
+		else
+			EmoteConfigPanel.startCapture()
+		end
+	end)
+	clearBind.Activated:Connect(function()
+		local item = EmoteConfigPanel.item
+		if not item then return end
+		EmoteConfig.setBind(item, nil)
+		EmoteConfigPanel.stopCapture(true)
+		EmoteConfigPanel.paint()
+	end)
+
+	-- speed slider
+	local dragging = false
+	local function commitSpeed(input)
+		local item = EmoteConfigPanel.item
+		if not item then return end
+		local width = math.max(1, speedTrack.AbsoluteSize.X)
+		local rel = math.clamp((input.Position.X - speedTrack.AbsolutePosition.X) / width, 0, 1)
+		EmoteConfig.setSpeed(item, SPEED_MIN + rel * (SPEED_MAX - SPEED_MIN))
+	end
+
+	speedHit.InputBegan:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1
+			and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+		dragging = true
+		commitSpeed(input)
+
+		local moveConn, endConn
+		moveConn = UserInputService.InputChanged:Connect(function(move)
+			if not dragging then return end
+			if move.UserInputType == Enum.UserInputType.MouseMovement
+				or move.UserInputType == Enum.UserInputType.Touch then
+				commitSpeed(move)
+			end
+		end)
+		endConn = UserInputService.InputEnded:Connect(function(done)
+			if done.UserInputType ~= input.UserInputType then return end
+			dragging = false
+			if moveConn then moveConn:Disconnect() end
+			if endConn then endConn:Disconnect() end
+		end)
+	end)
+
+	-- tapping the value drops the pin and goes back to the global speed
+	speedValue.Activated:Connect(function()
+		local item = EmoteConfigPanel.item
+		if not item then return end
+		if EmoteConfig.hasSpeed(item) then
+			EmoteConfig.clearSpeed(item)
+			EmoteConfigPanel.paint()
+		else
+			toast("Following the global speed")
+		end
+	end)
+
+	switchTrack.Activated:Connect(function()
+		local item = EmoteConfigPanel.item
+		if not item then return end
+		EmoteConfig.setLoop(item, not EmoteConfig.loopOf(item))
+	end)
+
+	copyBtn.Activated:Connect(function()
+		local item = EmoteConfigPanel.item
+		if not item then return end
+		local id = tostring(previewAnimId(item))
+		local ok, copied = pcall(function() return syde:SetClipboard(id) end)
+		if ok and copied then
+			toast("Copied " .. id)
+		else
+			toast("Could not copy")
+		end
+	end)
+
+	resetBtn.Activated:Connect(function()
+		local item = EmoteConfigPanel.item
+		if not item then return end
+		EmoteConfig.reset(item)
+		EmoteConfigPanel.paint()
+		toast("Emote settings reset")
+	end)
+
+	removeBtn.Activated:Connect(function()
+		local item = EmoteConfigPanel.item
+		if not item or itemValue(item) ~= "Custom" then return end
+		EmoteConfigPanel.close()
+		Hub.removeEmote(item.A)
+	end)
+
+	return gui
+end
+
+function EmoteConfigPanel.paint()
+	local item = EmoteConfigPanel.item
+	if not item then return end
+
+	EmoteConfigPanel.nameLabel.Text = itemName(item)
+	local focused = UserInputService:GetFocusedTextBox()
+	if focused ~= EmoteConfigPanel.nameBox then
+		EmoteConfigPanel.nameBox.Text = itemName(item)
+	end
+
+	local bind = EmoteConfig.bindLabel(item)
+	EmoteConfigPanel.bindBtn.Text = bind or "unbound"
+	EmoteConfigPanel.bindBtn.TextColor3 = bind and COLORS.text or COLORS.sub
+	EmoteConfigPanel.bindStroke.Transparency = bind and 0.7 or 0.9
+	EmoteConfigPanel.clearBind.Visible = bind ~= nil
+
+	local speed = EmoteConfig.speedOf(item)
+	local ratio = math.clamp((speed - SPEED_MIN) / (SPEED_MAX - SPEED_MIN), 0, 1)
+	EmoteConfigPanel.speedFill.Size = UDim2.new(ratio, 0, 1, 0)
+	EmoteConfigPanel.speedKnob.Position = UDim2.new(ratio, 0, 0.5, 0)
+	EmoteConfigPanel.speedValue.Text = string.format("%.2f×", speed)
+	EmoteConfigPanel.speedValue.TextColor3 = EmoteConfig.hasSpeed(item)
+		and ACCENT or COLORS.sub
+
+	paintToggle(EmoteConfigPanel.switchTrack, EmoteConfigPanel.switchKnob,
+		EmoteConfigPanel.switchText, EmoteConfig.loopOf(item))
+
+	EmoteConfigPanel.removeBtn.Visible = itemValue(item) == "Custom"
+end
+
+function EmoteConfigPanel.stopCapture(silent)
+	EmoteConfig.capturing = false
+	if EmoteConfigPanel.captureConn then
+		pcall(function() EmoteConfigPanel.captureConn:Disconnect() end)
+		EmoteConfigPanel.captureConn = nil
+	end
+	if not silent then
+		EmoteConfigPanel.paint()
+	end
+end
+
+function EmoteConfigPanel.startCapture()
+	local item = EmoteConfigPanel.item
+	if not item then return end
+
+	EmoteConfigPanel.stopCapture(true)
+	EmoteConfig.capturing = true
+	EmoteConfigPanel.bindBtn.Text = "press a key..."
+	EmoteConfigPanel.bindBtn.TextColor3 = ACCENT
+
+	EmoteConfigPanel.captureConn = UserInputService.InputBegan:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+		if not EmoteConfig.capturing then return end
+
+		local key = input.KeyCode
+		EmoteConfig.capturing = false
+
+		if key == Enum.KeyCode.Escape then
+			EmoteConfigPanel.stopCapture()
+			return
+		end
+
+		if key == Enum.KeyCode.Backspace or key == Enum.KeyCode.Delete then
+			EmoteConfig.setBind(item, nil)
+		elseif key ~= Enum.KeyCode.Unknown then
+			EmoteConfig.setBind(item, key)
+		end
+
+		EmoteConfigPanel.stopCapture(true)
+		EmoteConfigPanel.paint()
+	end)
+end
+
+-- opens next to the cursor, like a context menu; flips and clamps so it is
+-- never half off-screen. `card` is accepted for callers that pass it.
+function EmoteConfigPanel.show(item, card)
+	if not item then return end
+
+	if EmoteConfigPanel.item ~= item then
+		EmoteConfigPanel.stopCapture(true)
+		EmoteConfigPanel.item = item
+	end
+	EmoteConfigPanel.isOpen = true
+	EmoteConfigPanel.paint()
+
+	local panel = EmoteConfigPanel.root
+	if not panel then return end
+
+	local camera = workspace.CurrentCamera
+	local viewport = camera and camera.ViewportSize or Vector2.new(1280, 720)
+
+	local point = UserInputService:GetMouseLocation()
+	local anchor = card and card.AbsolutePosition or point
+
+	local x = point.X + 10
+	local y = point.Y + 12
+	if x + CONFIG_WIDTH > viewport.X - 12 then
+		x = math.max(12, anchor.X - CONFIG_WIDTH - 10)
+	end
+	if y + CONFIG_HEIGHT > viewport.Y - 12 then
+		y = math.max(12, point.Y - CONFIG_HEIGHT - 12)
+	end
+	x = math.clamp(x, 12, math.max(12, viewport.X - CONFIG_WIDTH - 12))
+	y = math.clamp(y, 12, math.max(12, viewport.Y - CONFIG_HEIGHT - 12))
+
+	panel.Position = UDim2.fromOffset(math.floor(x), math.floor(y))
+	panel.Visible = true
+
+	EmoteConfigPanel.scale.Scale = 0.96
+	TweenService:Create(EmoteConfigPanel.scale,
+		TweenInfo.new(0.18, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+		{ Scale = 1 }):Play()
+end
+
+function EmoteConfigPanel.close()
+	EmoteConfigPanel.stopCapture(true)
+	EmoteConfigPanel.isOpen = false
+	EmoteConfigPanel.item = nil
+	if EmoteConfigPanel.root then
+		EmoteConfigPanel.root.Visible = false
+	end
+end
+
+buildConfigPanel()
+
+-- every write from the panel lands on the bar and back on the panel, so
+-- both stay in sync no matter who changed the value
+EmoteConfig.onChanged = function(item)
+	if PlaybackBar.item and PlaybackBar.item == item then
+		PlaybackBar.paintSpeed()
+		PlaybackBar.paintLoop()
+	end
+	if EmoteConfigPanel.isOpen and EmoteConfigPanel.item == item then
+		EmoteConfigPanel.paint()
+	end
+end
+
+-- right-click is the entry point for every card
+Hub.openEmoteConfig = EmoteConfigPanel.show
+
+-- outside click / Esc closes the popup
+table.insert(hubConnections, UserInputService.InputBegan:Connect(function(input)
+	if not EmoteConfigPanel.isOpen then return end
+
+	if input.UserInputType == Enum.UserInputType.Keyboard then
+		if input.KeyCode == Enum.KeyCode.Escape and not EmoteConfig.capturing then
+			EmoteConfigPanel.close()
+		end
+		return
+	end
+
+	if input.UserInputType ~= Enum.UserInputType.MouseButton1
+		and input.UserInputType ~= Enum.UserInputType.MouseButton2
+		and input.UserInputType ~= Enum.UserInputType.Touch then
+		return
+	end
+
+	local panel = EmoteConfigPanel.root
+	if not panel or not panel.Visible then return end
+
+	local point = input.UserInputType == Enum.UserInputType.Touch
+		and Vector2.new(input.Position.X, input.Position.Y)
+		or UserInputService:GetMouseLocation()
+	local position, size = panel.AbsolutePosition, panel.AbsoluteSize
+
+	local inside = point.X >= position.X and point.X <= position.X + size.X
+		and point.Y >= position.Y and point.Y <= position.Y + size.Y
+
+	if not inside then
+		EmoteConfigPanel.close()
+	end
+end))
+
+-- bound keys fire from anywhere in the game, as long as nothing is typing
+local MODIFIER_KEYS = {
+	[Enum.KeyCode.LeftControl] = true, [Enum.KeyCode.RightControl] = true,
+	[Enum.KeyCode.LeftAlt] = true, [Enum.KeyCode.RightAlt] = true,
+	[Enum.KeyCode.LeftShift] = true, [Enum.KeyCode.RightShift] = true,
+}
+
+table.insert(hubConnections, UserInputService.InputBegan:Connect(function(input, processed)
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+	if EmoteConfig.capturing or EmoteConfigPanel.isOpen then return end
+	if processed then return end
+	if UserInputService:GetFocusedTextBox() then return end
+
+	local key = input.KeyCode
+
+	-- Ctrl+F is the search shortcut, not an emote bind with a modifier on top
+	if not MODIFIER_KEYS[key] then
+		if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)
+			or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)
+			or UserInputService:IsKeyDown(Enum.KeyCode.LeftAlt)
+			or UserInputService:IsKeyDown(Enum.KeyCode.RightAlt) then
+			return
+		end
+	end
+
+	local item = EmoteConfig.itemForBind(key)
+	if item then
+		playEmote(item)
 	end
 end))
 
@@ -3762,7 +4757,7 @@ settingsTab:Toggle({
 	Value = Hub.settings.loop ~= false,
 	CallBack = function(value)
 		Hub.settings.loop = value
-		if Hub.playing then
+		if Hub.playing and not EmoteConfig.hasLoop(Hub.playing.item) then
 			pcall(function() Hub.playing.track.Looped = value end)
 		end
 		Persist.save("configs")
@@ -3934,6 +4929,7 @@ settingsTab:Button({
 		Persist.saveEmotes()
 		Persist.savePacks()
 		Persist.saveConfig()
+		EmoteConfig.saveFile()
 		Persist.saveInterface()
 		toast(Storage.ready and ("Saved to  " .. FS.root) or "This executor has no file access")
 	end,
@@ -4014,6 +5010,7 @@ local function exportConfig()
 			watch = Hub.settings.watch,
 			notifyPos = Hub.settings.notifyPos,
 		},
+		emoteSettings = EmoteConfig.snapshot(),
 	}
 
 	for _, emote in ipairs(Hub.emotes) do
@@ -4084,9 +5081,16 @@ local function applyImportedConfig(data)
 		Persist.applyConfig({ settings = data.settings }, true)
 	end
 
+	if type(data.emoteSettings) == "table" then
+		for key, raw in pairs(data.emoteSettings) do
+			EmoteConfig.applyRecord(key, raw)
+		end
+	end
+
 	Persist.save("emotes")
 	Persist.save("packs")
 	Persist.save("configs")
+	Persist.save("emotesettings")
 	rebuildGrids()
 	Notify.relayout(true)
 	return true, added
@@ -4183,6 +5187,9 @@ settingsTab:Button({
 
 		stopEmote()
 
+		-- drop every per-emote bind/speed/loop/name and restore the names
+		EmoteConfig.resetAll()
+
 		local defaults = {
 			mode = "My Character", spin = true, stopOnMove = true,
 			speed = 1, loop = true, watch = true, notifyPos = "bottom-right",
@@ -4195,6 +5202,7 @@ settingsTab:Button({
 			FS.emotes .. "/custom.json",
 			FS.emotes .. "/favorites.json",
 			FS.emotes .. "/ignored.json",
+			FS.emotes .. "/settings.json",
 			FS.packs .. "/selected.json",
 			FS.configs .. "/hub.json",
 		}) do
@@ -4215,6 +5223,7 @@ settingsTab:Paragraph({
 		"Emotes/custom.json  ·  custom emotes you added by id",
 		"Emotes/favorites.json  ·  starred cards, newest first",
 		"Emotes/ignored.json  ·  ids you tapped Ignore on",
+		"Emotes/settings.json  ·  per-emote bind, speed, loop and name",
 		"Packs/selected.json  ·  the movement pack in use",
 		"Configs/hub.json  ·  preview mode, toggles, speed, notification slot",
 		"System/interface.json  ·  syde theme, written by the buttons above",
@@ -4227,7 +5236,7 @@ settingsTab:Paragraph({
 
 settingsTab:Paragraph({
 	Title = "Notes",
-	Content = "Every card runs the emote on a clone of your character. Click a card to play it for real, click again to stop. Ids are animation assets, not catalog items.",
+	Content = "Every card runs the emote on a clone of your character. Click a card to play it for real, click again to stop. Right-click a card for bind, default speed, loop, name and removal. Ids are animation assets, not catalog items.",
 })
 
 ---------------------------------------------------------------------
@@ -4345,12 +5354,16 @@ end)
 
 -- a reload calls this first, so the old copy stops watching animations and
 -- stops drawing its own notifications
-getgenv().LarpAnimationsCleanup = function()
+	getgenv().LarpAnimationsCleanup = function()
 	hubRunning = false
 	for _, connection in ipairs(hubConnections) do
 		pcall(function() connection:Disconnect() end)
 	end
 	hubConnections = {}
+
+	if EmoteConfigPanel.stopCapture then
+		pcall(EmoteConfigPanel.stopCapture, true)
+	end
 
 	for index = #notifyList, 1, -1 do
 		local note = notifyList[index]
@@ -4366,9 +5379,11 @@ getgenv().LarpAnimationsCleanup = function()
 	end
 
 	local core = (gethui and gethui()) or game:GetService("CoreGui")
-	local overlay = core:FindFirstChild(APP_NAME .. "_Overlay")
-	if overlay then
-		pcall(function() overlay:Destroy() end)
+	for _, name in ipairs({ APP_NAME .. "_Overlay", APP_NAME .. "_Config" }) do
+		local holder = core:FindFirstChild(name)
+		if holder then
+			pcall(function() holder:Destroy() end)
+		end
 	end
 end
 
@@ -4402,6 +5417,9 @@ local api = {
 	ignore = Hub.ignoreEmote,
 	notify = Notify.spawn,
 	bar = PlaybackBar,
+	emoteSettings = EmoteConfig,
+	emoteConfig = EmoteConfigPanel,
+	openEmoteConfig = EmoteConfigPanel.show,
 	destroy = getgenv().LarpAnimationsCleanup,
 	notifyPosition = function(key)
 		Hub.settings.notifyPos = key
@@ -4417,6 +5435,7 @@ local api = {
 		Persist.saveEmotes()
 		Persist.savePacks()
 		Persist.saveConfig()
+		EmoteConfig.saveFile()
 		Persist.saveInterface()
 	end,
 	export = exportConfig,
