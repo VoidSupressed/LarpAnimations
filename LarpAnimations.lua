@@ -378,28 +378,13 @@ local ACCENT = syde.theme.Accent
 ---------------------------------------------------------------------
 
 local Emotes = {
-	{ A = "507770239";       N = "Wave";                              V = "Free" };
-	{ A = "507770453";       N = "Point";                             V = "Free" };
-	{ A = "507770677";       N = "Cheer";                             V = "Free" };
-	{ A = "507770818";       N = "Laugh";                             V = "Free" };
-	{ A = "507771019";       N = "Dance 1";                           V = "Free" };
-	{ A = "507776043";       N = "Dance 2";                           V = "Free" };
-	{ A = "507777268";       N = "Dance 3";                           V = "Free" };
-	{ A = "110608537478486"; N = "TOC TOC MIDAS";                     V = "67676767 Robux" };
-	{ A = "110867657198010"; N = "Dead Hard";                         V = "55 Robux" };
-	{ A = "88130117312312v"; N = "R15 Death (Acurated)";              V = "55 Robux" };
-	{ A = "72769478118287";  N = "Gangnam Style Shuffle - PSY (KPOP)"; V = "75 Robux" };
-	{ A = "121443272243188"; N = "Head Peak Pose";                    V = "55 Robux" };
-	{ A = "107966862814515"; N = "skittl bouncy emote pop";           V = "55 Robux" };
-	{ A = "113377742829148"; N = "Cute Kawaii Needy Kitty Dance";     V = "55 Robux" };
-	{ A = "129115715729473"; N = "cute dancy dance";                  V = "55 Robux" };
-	{ A = "134779790675079"; N = "Floating Aura Pose";                V = "55 Robux" };
-	{ A = "70884050715970";  N = "Iuno Moon Goddess Intro Idle";      V = "55 Robux" };
-	{ A = "113552946147205"; N = "cute sitting idle pose";            V = "55 Robux" };
-	{ A = "77906334495137";  N = "Scenario";                          V = "55 Robux" };
-	{ A = "71112973269174";  N = "cute sitting with legs out";        V = "55 Robux" };
-	{ A = "111138470711385"; N = "Harley Dance";                      V = "55 Robux" };
-	{ A = "117722192552703"; N = "Jump - BLACKPINK [BEST] [OG]";      V = "55 Robux" };
+	{ A = "507770239"; N = "Wave";    V = "Free" };
+	{ A = "507770453"; N = "Point";   V = "Free" };
+	{ A = "507770677"; N = "Cheer";   V = "Free" };
+	{ A = "507770818"; N = "Laugh";   V = "Free" };
+	{ A = "507771019"; N = "Dance 1"; V = "Free" };
+	{ A = "507776043"; N = "Dance 2"; V = "Free" };
+	{ A = "507777268"; N = "Dance 3"; V = "Free" };
 }
 
 local Bundles = {
@@ -886,8 +871,11 @@ function Persist.applyConfig(source, onlySettings)
 	end
 	if onlySettings ~= true then
 		if data.filter == "Favorites" or data.filter == "Free"
-			or data.filter == "Paid" or data.filter == "All" then
+			or data.filter == "Custom" or data.filter == "All" then
 			Hub.filter = data.filter
+		elseif data.filter == "Paid" then
+			-- paid emotes are gone from the shipped list, old saves fall back
+			Hub.filter = "All"
 		end
 	end
 	return true
@@ -2022,7 +2010,7 @@ end)
 -- CARD GRID
 ---------------------------------------------------------------------
 
-local CARD_HEIGHT = 158
+local CARD_HEIGHT = 164
 local GRID_GAP = 8
 local MIN_CELL = 138
 
@@ -2165,8 +2153,17 @@ function CardGrid:buildCard(item, order, template, angleOffset)
 	pop.Parent = card
 	TweenService:Create(pop, TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Scale = 1 }):Play()
 
-	local cardStroke = stroke(card, active and 0.1 or 0.88, active and 1.8 or 1,
+	local cardStroke = stroke(card, active and 0.12 or 0.88, 1,
 		active and ACCENT or Color3.new(1, 1, 1))
+
+	-- second, thicker stroke sitting on top of the first one: this is the ring
+	-- that fades in only while this card is the one playing
+	local cardGlow = Instance.new("UIStroke")
+	cardGlow.Color = ACCENT
+	cardGlow.Thickness = 2.6
+	cardGlow.Transparency = active and 0.05 or 1
+	cardGlow.LineJoinMode = Enum.LineJoinMode.Round
+	cardGlow.Parent = card
 
 	-- preview area
 	local preview = Instance.new("Frame")
@@ -2179,7 +2176,8 @@ function CardGrid:buildCard(item, order, template, angleOffset)
 	preview.ClipsDescendants = true
 	preview.Parent = card
 	corner(preview, 10)
-	stroke(preview, 0.94, 1)
+	local innerStroke = stroke(preview, active and 0.72 or 0.94, 1,
+		active and ACCENT or Color3.new(1, 1, 1))
 
 	local viewport = Instance.new("ViewportFrame")
 	viewport.Name = "Viewport"
@@ -2239,36 +2237,38 @@ function CardGrid:buildCard(item, order, template, angleOffset)
 
 	local titleLabel = label(card, {
 		Text = itemName(item),
-		TextSize = 11, Weight = WEIGHT.Medium,
+		TextSize = 13, Weight = WEIGHT.SemiBold,
 		Color = active and ACCENT or COLORS.text,
 		Align = Enum.TextXAlignment.Center,
-		Position = UDim2.new(0, 8, 0, 107),
-		Size = UDim2.new(1, -16, 0, 28),
+		Position = UDim2.new(0, 8, 0, 106),
+		Size = UDim2.new(1, -16, 0, 32),
 		Wrapped = true,
-		VAlign = Enum.TextYAlignment.Top,
+		VAlign = Enum.TextYAlignment.Center,
 		Truncate = Enum.TextTruncate.AtEnd,
 	})
 
 	if self.showPrice then
+		local value = itemValue(item)
+		local custom = value == "Custom"
 		label(card, {
-			Text = itemValue(item) .. (isBundle(item) and "  ·  bundle" or ""),
+			Text = isBundle(item) and (value .. "  ·  bundle") or (custom and "custom" or value),
 			TextSize = 11, Weight = WEIGHT.Medium,
-			Color = isFree(item) and COLORS.good or COLORS.paid,
+			Color = isFree(item) and COLORS.good or (custom and COLORS.sub or COLORS.paid),
 			Align = Enum.TextXAlignment.Center,
-			Position = UDim2.new(0, 8, 0, 137),
+			Position = UDim2.new(0, 8, 0, 140),
 			Size = UDim2.new(1, -16, 0, 14),
 		})
 	end
 
 	card.MouseEnter:Connect(function()
 		local isActiveNow = self.isActive and self.isActive(item)
-		cardStroke.Transparency = isActiveNow and 0.1 or 0.45
+		cardStroke.Transparency = isActiveNow and 0.12 or 0.45
 		tween(card, { BackgroundColor3 = COLORS.cardHover }, 0.22)
 	end)
 
 	card.MouseLeave:Connect(function()
 		local isActiveNow = self.isActive and self.isActive(item)
-		cardStroke.Transparency = isActiveNow and 0.1 or 0.88
+		cardStroke.Transparency = isActiveNow and 0.12 or 0.88
 		tween(card, { BackgroundColor3 = COLORS.card }, 0.3)
 	end)
 
@@ -2282,6 +2282,8 @@ function CardGrid:buildCard(item, order, template, angleOffset)
 		item = item,
 		card = card,
 		stroke = cardStroke,
+		glow = cardGlow,
+		inner = innerStroke,
 		title = titleLabel,
 		fresh = true,
 	}
@@ -2419,9 +2421,21 @@ function CardGrid:style()
 		pcall(function()
 			TweenService:Create(entry.stroke, info, {
 				Color = active and ACCENT or Color3.new(1, 1, 1),
-				Transparency = active and 0.1 or 0.88,
-				Thickness = active and 1.8 or 1,
+				Transparency = active and 0.12 or 0.88,
+				Thickness = 1,
 			}):Play()
+			if entry.glow then
+				TweenService:Create(entry.glow, info, {
+					Transparency = active and 0.05 or 1,
+					Thickness = active and 2.6 or 1,
+				}):Play()
+			end
+			if entry.inner then
+				TweenService:Create(entry.inner, info, {
+					Color = active and ACCENT or Color3.new(1, 1, 1),
+					Transparency = active and 0.72 or 0.94,
+				}):Play()
+			end
 			TweenService:Create(entry.title, info, {
 				TextColor3 = active and ACCENT or COLORS.text,
 			}):Play()
@@ -2496,7 +2510,7 @@ local function mountBrowser(page, getGrid, options)
 		textBox.ClearTextOnFocus = false
 		textBox.Parent = searchFrame
 
-		local pills = { "All", "Free", "Paid", "Fav" }
+		local pills = { "All", "Free", "Mine", "Fav" }
 		local group = Instance.new("Frame")
 		group.BackgroundTransparency = 1
 		group.Position = UDim2.new(1, -116, 0, 0)
@@ -2509,6 +2523,7 @@ local function mountBrowser(page, getGrid, options)
 			for index, pill in ipairs(pillButtons) do
 				local selected = Hub.filter == pills[index]
 					or (pills[index] == "Fav" and Hub.filter == "Favorites")
+					or (pills[index] == "Mine" and Hub.filter == "Custom")
 				pill.BackgroundColor3 = selected and ACCENT or COLORS.card
 				pill.TextColor3 = selected and Color3.fromRGB(20, 20, 20) or COLORS.sub
 			end
@@ -2523,7 +2538,9 @@ local function mountBrowser(page, getGrid, options)
 			})
 			pillButtons[index] = pill
 			pill.Activated:Connect(function()
-				Hub.filter = (name == "Fav") and "Favorites" or name
+				Hub.filter = (name == "Fav") and "Favorites"
+					or (name == "Mine") and "Custom"
+					or name
 				Persist.save("configs")
 				local info = TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 				for other, button_ in ipairs(pillButtons) do
@@ -2701,7 +2718,7 @@ local function emoteItems()
 	for _, item in ipairs(source) do
 		local pass = live[item] == true
 		if Hub.filter == "Free" and not isFree(item) then pass = false end
-		if Hub.filter == "Paid" and isFree(item) then pass = false end
+		if Hub.filter == "Custom" and itemValue(item) ~= "Custom" then pass = false end
 		if Hub.filter == "Favorites" and not Hub.favorites[item] then pass = false end
 		if pass and Hub.search ~= "" then
 			local id = type(item.A) == "string" and item.A or ""
@@ -2741,8 +2758,8 @@ emoteGrid = CardGrid.new({
 		if Hub.filter == "Free" then
 			return "no free emotes in this list"
 		end
-		if Hub.filter == "Paid" then
-			return "no paid emotes in this list"
+		if Hub.filter == "Custom" then
+			return "no custom emotes yet  ·  add one from Configs"
 		end
 		return "nothing here yet  ·  add one from Configs"
 	end,
