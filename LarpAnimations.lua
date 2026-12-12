@@ -2354,18 +2354,28 @@ function CardGrid:renderCards()
 	end
 
 	local stale = self.scroller and self.scroller:FindFirstChild("EmptyState")
+	local emptyText = self.emptyText
+	if type(emptyText) == "function" then
+		emptyText = emptyText()
+	end
+	emptyText = emptyText or "nothing here"
+
 	if #items == 0 then
 		if not stale then
 			local parent = self.scroller or self.host
 			stale = label(parent, {
-				Text = self.emptyText or "nothing here",
+				Text = emptyText,
 				TextSize = 12, Color = COLORS.dim,
+				Wrapped = true,
 				Align = Enum.TextXAlignment.Center,
-				Position = UDim2.new(0, 0, 0, 30),
-				Size = UDim2.new(1, 0, 0, 30),
+				Position = UDim2.new(0, 16, 0, 30),
+				Size = UDim2.new(1, -32, 0, 40),
 			})
 			stale.Name = "EmptyState"
 			stale.ZIndex = 3
+		else
+			-- the reason for the empty grid changed, keep the message honest
+			stale.Text = emptyText
 		end
 	elseif stale then
 		stale:Destroy()
@@ -2439,9 +2449,20 @@ local function mountBrowser(page, getGrid, options)
 	body.Size = UDim2.new(1, 0, 1, 0)
 	body.Parent = page
 
+	local scroller
+
 	local function render()
 		local grid = getGrid()
-		if grid then grid:renderCards() end
+		if not grid then return end
+
+		grid:renderCards()
+
+		-- a new filter / search means a new result set, so it starts at the top
+		if scroller and grid.count > 0 and scroller.CanvasPosition.Y > 4 then
+			TweenService:Create(scroller,
+				TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+				{ CanvasPosition = Vector2.new(scroller.CanvasPosition.X, 0) }):Play()
+		end
 	end
 
 	-- top row: search + filter pills
@@ -2463,7 +2484,7 @@ local function mountBrowser(page, getGrid, options)
 
 		local textBox = Instance.new("TextBox")
 		textBox.BackgroundTransparency = 1
-		textBox.Size = UDim2.new(1, -18, 1, 0)
+		textBox.Size = UDim2.new(1, -36, 1, 0)
 		textBox.Position = UDim2.new(0, 9, 0, 0)
 		textBox.Text = ""
 		textBox.PlaceholderText = "search emotes..."
@@ -2519,10 +2540,71 @@ local function mountBrowser(page, getGrid, options)
 		end
 		stylePills()
 
+		-- clear button: invisible until there is something to clear, then it
+		-- fades in where the text ends
+		local clear = button(searchFrame, {
+			Text = "×", TextSize = 14, Weight = WEIGHT.Bold,
+			Transparency = 1, TextColor = COLORS.dim,
+			Position = UDim2.new(1, -30, 0, 4),
+			Size = UDim2.new(0, 22, 1, -8),
+			Radius = 7,
+		})
+		clear.TextTransparency = 1
+		clear.Active = false
+		clear.MouseEnter:Connect(function()
+			tween(clear, { TextColor3 = COLORS.text }, 0.16)
+		end)
+		clear.MouseLeave:Connect(function()
+			tween(clear, { TextColor3 = COLORS.dim }, 0.2)
+		end)
+
 		local pending
+
+		local function applySearch()
+			if pending then
+				task.cancel(pending)
+				pending = nil
+			end
+			Hub.search = string.lower(textBox.Text)
+			render()
+		end
+
+		local function syncClear()
+			local has = textBox.Text ~= ""
+			clear.Active = has
+			tween(clear, { TextTransparency = has and 0.35 or 1 }, 0.2)
+		end
+
+		clear.Activated:Connect(function()
+			if textBox.Text == "" then return end
+			textBox.Text = ""
+			applySearch()
+		end)
+
+		-- exposed so Ctrl+F and Esc can drive the same box from anywhere
+		Hub.searchBox = textBox
+		Hub.focusSearch = function()
+			if not page.Visible then return false end
+			if not window or not window.Visible then return false end
+			textBox:CaptureFocus()
+			return true
+		end
+		Hub.clearSearch = function()
+			local had = textBox.Text ~= ""
+			if not had and not textBox:IsFocused() then return false end
+			textBox.Text = ""
+			textBox:ReleaseFocus()
+			applySearch()
+			return had
+		end
+
+		syncClear()
+
 		textBox:GetPropertyChangedSignal("Text"):Connect(function()
+			syncClear()
 			if pending then task.cancel(pending) end
 			pending = task.delay(0.22, function()
+				pending = nil
 				Hub.search = string.lower(textBox.Text)
 				render()
 			end)
@@ -2545,7 +2627,7 @@ local function mountBrowser(page, getGrid, options)
 	end
 
 	-- scrollable card area: everything on one long list, no pagination
-	local scroller = Instance.new("ScrollingFrame")
+	scroller = Instance.new("ScrollingFrame")
 	scroller.Name = "GridScroll"
 	scroller.BackgroundTransparency = 1
 	scroller.BorderSizePixel = 0
@@ -2649,7 +2731,21 @@ emoteGrid = CardGrid.new({
 		return Hub.playing ~= nil and Hub.playing.item == item
 	end,
 	onActivate = playEmote,
-	emptyText = "no emotes match that search",
+	emptyText = function()
+		if Hub.search ~= "" then
+			return ("nothing matches  \"%s\""):format(Hub.search)
+		end
+		if Hub.filter == "Favorites" then
+			return "no favourites yet  ·  tap the star on a card"
+		end
+		if Hub.filter == "Free" then
+			return "no free emotes in this list"
+		end
+		if Hub.filter == "Paid" then
+			return "no paid emotes in this list"
+		end
+		return "nothing here yet  ·  add one from Configs"
+	end,
 })
 
 emoteGrid.footerUpdate = emoteChrome.footer
@@ -2998,7 +3094,7 @@ settingsTab:Button({
 
 settingsTab:Paragraph({
 	Title = APP_NAME .. "  ·  " .. APP_VERSION,
-	Content = "Discord for support and updates, GitHub for the source of my other projects. RightShift hides the window, the × closes it.",
+	Content = "Discord for support and updates, GitHub for the source of my other projects. RightShift hides the window, the × closes it, Ctrl+F jumps to the search box and Esc empties it.",
 })
 
 settingsTab:Section("Storage")
@@ -3496,6 +3592,13 @@ local api = {
 		Persist.saveInterface()
 	end,
 	export = exportConfig,
+	searchBox = Hub.searchBox,
+	focusSearch = function()
+		return Hub.focusSearch and Hub.focusSearch() or false
+	end,
+	clearSearch = function()
+		return Hub.clearSearch and Hub.clearSearch() or false
+	end,
 	reloadSettings = function()
 		local data = Storage.read(FS.configs .. "/hub.json")
 		if not data then return false end
@@ -3507,3 +3610,31 @@ local api = {
 
 getgenv().LarpAnimations = api
 getgenv().AnimHub = api
+
+---------------------------------------------------------------------
+-- KEYBOARD
+---------------------------------------------------------------------
+
+-- Ctrl+F drops the caret straight into the search box, Esc empties it.
+-- the box itself swallows keys while focused, so gameProcessed is ignored
+-- when the focus belongs to us
+table.insert(hubConnections, UserInputService.InputBegan:Connect(function(input, processed)
+	if not window or not window.Visible then return end
+
+	local focused = UserInputService:GetFocusedTextBox()
+	local ours = focused ~= nil and focused == Hub.searchBox
+
+	if processed and not ours then return end
+
+	if input.KeyCode == Enum.KeyCode.F then
+		if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)
+			or UserInputService:IsKeyDown(Enum.KeyCode.RightControl) then
+			if Hub.focusSearch then Hub.focusSearch() end
+		end
+	elseif input.KeyCode == Enum.KeyCode.Escape then
+		-- first Esc clears the field, a second one is left to the game
+		if Hub.clearSearch and Hub.clearSearch() then
+			toast("Search cleared")
+		end
+	end
+end))
