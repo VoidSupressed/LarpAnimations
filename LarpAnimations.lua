@@ -35,7 +35,13 @@ local BRAND = {
 	github = "https://github.com/VoidSupressed?tab=repositories",
 }
 
-local SYDE_URL = "https://raw.githubusercontent.com/essencejs/syde/refs/heads/main/source"
+-- vendored copy of the library, served from this repo so the hub does not
+-- depend on the upstream project staying online
+local SYDE_URL = "https://raw.githubusercontent.com/VoidSupressed/LarpAnimations/main/lib/syde.lua"
+
+-- if the vendored file ever goes missing the hub still loads the original
+-- source, and only then falls back to the on-disk cache
+local SYDE_FALLBACK_URL = "https://raw.githubusercontent.com/essencejs/syde/refs/heads/main/source"
 
 -- the library source is cached across reloads; it is only re-downloaded when
 -- the cache is older than this, so reloading the hub is instant
@@ -186,9 +192,17 @@ local function fetchSydeSource()
 		return cached
 	end
 
-	local ok, source = pcall(function() return game:HttpGet(SYDE_URL, true) end)
-	if not ok or type(source) ~= "string" or #source < 10000 then
-		-- the raw file is gone or the network is down: the hub still boots
+	local source
+	for _, url in ipairs({ SYDE_URL, SYDE_FALLBACK_URL }) do
+		local ok, body = pcall(function() return game:HttpGet(url, true) end)
+		if ok and type(body) == "string" and #body > 10000 then
+			source = body
+			break
+		end
+	end
+
+	if not source then
+		-- both raw links are gone or the network is down: the hub still boots
 		source = readSydeDiskCache()
 		if not source then
 			error("could not download the syde source")

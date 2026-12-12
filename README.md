@@ -78,7 +78,7 @@ The hub reads those files on boot, so favourites, custom emotes, the chosen pack
 
 ## Notes
 
-- The UI is 100% syde. The library is fetched at boot from the raw source and cached in memory (15 min TTL) and on disk, so a dead raw link does not brick the hub.
+- The UI is 100% syde. The library is vendored in this repo at `lib/syde.lua` and loaded from its raw URL at boot, so the hub no longer depends on the upstream project. If the vendored raw link fails it tries `essencejs/syde` and then the on-disk cache, so a dead link does not brick the hub.
 - Re-executing the script is safe: the previous instance is torn down first (`getgenv().LarpAnimationsCleanup`).
 - Ids are animation assets, not catalog items.
 - The brand icon is downloaded from a signed Discord URL and converted to png through `images.weserv.nl`, because Roblox cannot decode the webp Discord serves. The png is cached, so the link expiring does not matter.
