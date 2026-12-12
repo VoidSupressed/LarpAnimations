@@ -7,6 +7,9 @@
 	  * grid of cards, each one running the emote on a clone of your
 	    own character inside its own ViewportFrame
 	  * click a card to play the emote on your real character
+	  * a floating playback bar appears at the bottom center while an
+	    emote runs: live preview, progress, speed, loop, pause, restart,
+	    prev/next, favourite, copy id and stop
 	  * star = favourite, filters + search, no pagination
 	  * Packs tab swaps the Animate script animation ids
 	  * Configs can switch the preview between silhouette and your
@@ -326,7 +329,8 @@ local function teardownPrevious()
 	end
 	local core = (gethui and gethui()) or game:GetService("CoreGui")
 	for _, child in ipairs(core:GetChildren()) do
-		if child.Name == "sydeUILoader" or child.Name == APP_NAME .. "_BootError" then
+		if child.Name == "sydeUILoader" or child.Name == APP_NAME .. "_BootError"
+			or child.Name == APP_NAME .. "_Overlay" then
 			pcall(function() child:Destroy() end)
 		elseif child:FindFirstChild("sydeUILoader") then
 			for _, note in ipairs(child:GetDescendants()) do
@@ -475,6 +479,7 @@ local ignoredByUser = {}
 local defaultIds = {}
 local hubConnections = {}   -- everything the cleanup has to disconnect
 local hubRunning = true     -- flipped off by the cleanup, stops background loops
+local playbackPaused = false -- shared by the playback bar and the speed slider
 
 local function rememberAnim(id)
 	id = cleanId(id)
@@ -499,6 +504,7 @@ local Hub = {
 		spin       = true,
 		stopOnMove = true,
 		speed      = 1,
+		loop       = true,           -- replay an emote when it reaches the end
 		watch      = true,           -- detect animations you start yourself
 		notifyPos  = "bottom-right", -- where detected animations pop up
 	},
@@ -829,6 +835,7 @@ function Persist.saveConfig()
 			spin = settings.spin,
 			stopOnMove = settings.stopOnMove,
 			speed = settings.speed,
+			loop = settings.loop,
 			watch = settings.watch,
 			notifyPos = settings.notifyPos,
 		},
@@ -875,6 +882,7 @@ function Persist.applyConfig(source, onlySettings)
 		if type(settings.speed) == "number" then
 			Hub.settings.speed = math.clamp(settings.speed, 0.25, 2)
 		end
+		if type(settings.loop) == "boolean" then Hub.settings.loop = settings.loop end
 		if type(settings.watch) == "boolean" then Hub.settings.watch = settings.watch end
 		if type(settings.notifyPos) == "string" then
 			-- mirrors NOTIFY_POSITIONS, which is declared further down
@@ -968,6 +976,7 @@ local function stopEmote()
 	local playing = Hub.playing
 	if not playing then return false end
 	Hub.playing = nil
+	playbackPaused = false
 	pcall(function() playing.track:Stop(0.15) end)
 	task.delay(0.2, function()
 		pcall(function() playing.track:Destroy() end)
@@ -976,7 +985,7 @@ local function stopEmote()
 	return true
 end
 
-local function playEmote(item)
+local function playEmote(item, quiet)
 	if Hub.playing and Hub.playing.item == item then
 		stopEmote()
 		return
@@ -986,7 +995,7 @@ local function playEmote(item)
 
 	local animator = getAnimator()
 	if not animator then
-		toast("No character to animate")
+		if not quiet then toast("No character to animate") end
 		return
 	end
 
@@ -998,12 +1007,13 @@ local function playEmote(item)
 	end)
 
 	if not ok or not track then
-		toast("Couldn't load " .. itemName(item))
+		if not quiet then toast("Couldn't load " .. itemName(item)) end
 		return
 	end
 
 	track.Priority = Enum.AnimationPriority.Action4
-	track.Looped = true
+	track.Looped = Hub.settings.loop ~= false
+	playbackPaused = false
 	-- flagged before playing so the watcher knows it came from the hub
 	Hub.ownTracks[track] = true
 	track:Play(0.2)
@@ -1020,7 +1030,9 @@ local function playEmote(item)
 	end)
 
 	refreshStyles()
-	toast("Playing  " .. itemName(item))
+	if not quiet then
+		toast("Playing  " .. itemName(item))
+	end
 end
 
 local function rebuildGrids()
@@ -1344,6 +1356,30 @@ local function attachPreview(viewport, template, item, angleOffset)
 		viewport = viewport,
 		angle = angleOffset or 0,
 	})
+end
+
+-- one speed controls the real track, the card previews and the playback bar
+local function applySpeed(value)
+	value = math.clamp(tonumber(value) or 1, 0.25, 2)
+	value = math.floor(value * 20 + 0.5) / 20
+	Hub.settings.speed = value
+
+	if Hub.playing and not playbackPaused then
+		pcall(function() Hub.playing.track:AdjustSpeed(value) end)
+	end
+
+	for _, entry in ipairs(livePreviews) do
+		for _, descendant in ipairs(entry.model:GetDescendants()) do
+			if descendant:IsA("Animator") then
+				for _, track in ipairs(descendant:GetPlayingAnimationTracks()) do
+					pcall(function() track:AdjustSpeed(value) end)
+				end
+			end
+		end
+	end
+
+	Persist.save("configs")
+	return value
 end
 
 ---------------------------------------------------------------------
@@ -2305,6 +2341,7 @@ function CardGrid:buildCard(item, order, template, angleOffset)
 		glow = cardGlow,
 		inner = innerStroke,
 		title = titleLabel,
+		fav = fav,
 		fresh = true,
 	}
 
@@ -2459,6 +2496,11 @@ function CardGrid:style()
 			TweenService:Create(entry.title, info, {
 				TextColor3 = active and ACCENT or COLORS.text,
 			}):Play()
+			if entry.fav then
+				TweenService:Create(entry.fav, info, {
+					TextColor3 = Hub.favorites[entry.item] and COLORS.gold or Color3.fromRGB(150, 150, 150),
+				}):Play()
+			end
 		end)
 	end
 end
@@ -2789,6 +2831,744 @@ emoteGrid.footerUpdate = emoteChrome.footer
 emoteGrid:renderCards()
 
 ---------------------------------------------------------------------
+-- PLAYBACK BAR (floating, bottom center)
+---------------------------------------------------------------------
+
+-- shows up whenever an emote is running: live preview, progress, speed,
+-- loop, pause, restart, prev/next, favourite, copy id and stop, all in
+-- one place so you never have to open the hub mid-emote
+local PlaybackBar = {
+	item = nil,
+	lastTrack = nil,
+	dismissed = false,
+}
+
+local PANEL_WIDTH = 560
+local PANEL_HEIGHT = 132
+local PANEL_BOTTOM = 96
+local SPEED_MIN = 0.25
+local SPEED_MAX = 2
+
+-- same dissolve as fadeRoot, but the viewport camera is left alone so the
+-- preview keeps rendering until the frame is actually hidden
+local function fadePanel(root, time, mode)
+	local targets = {}
+
+	local function collect(gui)
+		targets[#targets + 1] = { gui, "BackgroundTransparency" }
+		if gui:IsA("TextBox") then
+			targets[#targets + 1] = { gui, "TextTransparency" }
+			targets[#targets + 1] = { gui, "PlaceholderTextTransparency" }
+		elseif gui:IsA("TextLabel") or gui:IsA("TextButton") then
+			targets[#targets + 1] = { gui, "TextTransparency" }
+		elseif gui:IsA("ImageLabel") or gui:IsA("ImageButton") then
+			targets[#targets + 1] = { gui, "ImageTransparency" }
+		end
+	end
+
+	collect(root)
+	for _, descendant in ipairs(root:GetDescendants()) do
+		if descendant:IsA("GuiObject") then
+			collect(descendant)
+		elseif descendant:IsA("UIStroke") then
+			targets[#targets + 1] = { descendant, "Transparency" }
+		end
+	end
+
+	local info = TweenInfo.new(time, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	for _, pair in ipairs(targets) do
+		local object, property = pair[1], pair[2]
+		local ok, current = pcall(function() return object[property] end)
+		if ok and type(current) == "number" then
+			pcall(function()
+				if mode == "in" then
+					object[property] = 1
+					TweenService:Create(object, info, { [property] = current }):Play()
+				else
+					TweenService:Create(object, info, { [property] = 1 }):Play()
+				end
+			end)
+		end
+	end
+end
+
+-- the fade leaves every transparency at 1, so the natural values are
+-- captured before it runs and written back before the next fade-in
+local function snapshotPanel(root)
+	local list = {}
+
+	local function take(object, property)
+		local ok, value = pcall(function() return object[property] end)
+		if ok and type(value) == "number" then
+			list[#list + 1] = { object, property, value }
+		end
+	end
+
+	take(root, "BackgroundTransparency")
+	for _, descendant in ipairs(root:GetDescendants()) do
+		if descendant:IsA("GuiObject") then
+			take(descendant, "BackgroundTransparency")
+			if descendant:IsA("TextBox") then
+				take(descendant, "TextTransparency")
+				take(descendant, "PlaceholderTextTransparency")
+			elseif descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
+				take(descendant, "TextTransparency")
+			elseif descendant:IsA("ImageLabel") or descendant:IsA("ImageButton") then
+				take(descendant, "ImageTransparency")
+			end
+		elseif descendant:IsA("UIStroke") then
+			take(descendant, "Transparency")
+		end
+	end
+
+	return list
+end
+
+local function restorePanel(list)
+	for _, entry in ipairs(list or {}) do
+		pcall(function() entry[1][entry[2]] = entry[3] end)
+	end
+end
+
+local function buildPlaybackBar()
+	local core = (gethui and gethui()) or game:GetService("CoreGui")
+
+	local gui = Instance.new("ScreenGui")
+	gui.Name = APP_NAME .. "_Overlay"
+	gui.ResetOnSpawn = false
+	gui.IgnoreGuiInset = true
+	gui.DisplayOrder = 60
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	gui.Parent = core
+
+	local root = Instance.new("Frame")
+	root.Name = "PlaybackBar"
+	root.AnchorPoint = Vector2.new(0.5, 1)
+	root.Position = UDim2.new(0.5, 0, 1, -PANEL_BOTTOM)
+	root.Size = UDim2.fromOffset(PANEL_WIDTH, PANEL_HEIGHT)
+	root.BackgroundColor3 = COLORS.card
+	root.BorderSizePixel = 0
+	root.Visible = false
+	root.Parent = gui
+	corner(root, 16)
+
+	local gradient = Instance.new("UIGradient")
+	gradient.Rotation = 90
+	gradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(29, 27, 31)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(14, 14, 16)),
+	})
+	gradient.Parent = root
+
+	local rootStroke = stroke(root, 0.7, 1.2, ACCENT)
+	rootStroke.LineJoinMode = Enum.LineJoinMode.Round
+
+	local uiscale = Instance.new("UIScale")
+	uiscale.Scale = 1
+	uiscale.Parent = root
+
+	-- preview
+	local preview = Instance.new("Frame")
+	preview.Name = "Preview"
+	preview.Position = UDim2.fromOffset(12, 12)
+	preview.Size = UDim2.fromOffset(108, 108)
+	preview.BackgroundColor3 = COLORS.inner
+	preview.BorderSizePixel = 0
+	preview.ClipsDescendants = true
+	preview.Parent = root
+	corner(preview, 12)
+	stroke(preview, 0.78, 1, ACCENT)
+
+	local viewport = Instance.new("ViewportFrame")
+	viewport.Name = "Viewport"
+	viewport.Size = UDim2.fromScale(1, 1)
+	viewport.BackgroundTransparency = 1
+	viewport.Ambient = Color3.fromRGB(175, 175, 182)
+	viewport.LightColor = Color3.new(1, 1, 1)
+	viewport.Parent = preview
+
+	local badge = Instance.new("Frame")
+	badge.Name = "Badge"
+	badge.Position = UDim2.new(0, 6, 1, -20)
+	badge.Size = UDim2.fromOffset(54, 14)
+	badge.BackgroundColor3 = ACCENT
+	badge.BackgroundTransparency = 0.78
+	badge.BorderSizePixel = 0
+	badge.Parent = preview
+	corner(badge, 7)
+
+	local badgeText = label(badge, {
+		Text = "LIVE", TextSize = 8, Weight = WEIGHT.Bold,
+		Color = ACCENT, Align = Enum.TextXAlignment.Center,
+		Size = UDim2.fromScale(1, 1),
+	})
+
+	-- title + meta
+	local title = label(root, {
+		Text = "Emote", TextSize = 15, Weight = WEIGHT.SemiBold,
+		Color = COLORS.text,
+		Position = UDim2.fromOffset(136, 9),
+		Size = UDim2.new(1, -204, 0, 20),
+	})
+
+	local meta = label(root, {
+		Text = "", TextSize = 11, Weight = WEIGHT.Medium,
+		Color = COLORS.sub,
+		Position = UDim2.fromOffset(136, 31),
+		Size = UDim2.new(1, -240, 0, 14),
+	})
+
+	local timeLabel = label(root, {
+		Text = "0.0s / 0.0s", TextSize = 10, Weight = WEIGHT.Medium,
+		Color = COLORS.sub, Align = Enum.TextXAlignment.Right,
+		Position = UDim2.new(1, -96, 0, 31),
+		Size = UDim2.fromOffset(84, 14),
+	})
+
+	-- progress
+	local progressTrack = Instance.new("Frame")
+	progressTrack.Name = "Progress"
+	progressTrack.Position = UDim2.fromOffset(136, 49)
+	progressTrack.Size = UDim2.new(1, -148, 0, 4)
+	progressTrack.BackgroundColor3 = COLORS.inner
+	progressTrack.BorderSizePixel = 0
+	progressTrack.Parent = root
+	corner(progressTrack, 2)
+
+	local progressFill = Instance.new("Frame")
+	progressFill.Name = "Fill"
+	progressFill.Size = UDim2.new(0, 0, 1, 0)
+	progressFill.BackgroundColor3 = ACCENT
+	progressFill.BorderSizePixel = 0
+	progressFill.Parent = progressTrack
+	corner(progressFill, 2)
+
+	-- speed
+	label(root, {
+		Text = "SPEED", TextSize = 10, Weight = WEIGHT.Bold,
+		Color = COLORS.sub,
+		Position = UDim2.fromOffset(136, 61),
+		Size = UDim2.fromOffset(44, 18),
+	})
+
+	local speedValue = label(root, {
+		Text = "1.00×", TextSize = 11, Weight = WEIGHT.Bold,
+		Color = ACCENT, Align = Enum.TextXAlignment.Right,
+		Position = UDim2.new(1, -88, 0, 60),
+		Size = UDim2.fromOffset(76, 20),
+	})
+
+	local speedHit = button(root, {
+		Text = "", Color = COLORS.inner, Transparency = 1,
+		Position = UDim2.fromOffset(184, 60),
+		Size = UDim2.new(1, -280, 0, 18),
+		Radius = 8,
+	})
+
+	local speedTrack = Instance.new("Frame")
+	speedTrack.Position = UDim2.new(0, 0, 0.5, -2)
+	speedTrack.Size = UDim2.new(1, 0, 0, 4)
+	speedTrack.BackgroundColor3 = COLORS.inner
+	speedTrack.BorderSizePixel = 0
+	speedTrack.Parent = speedHit
+	corner(speedTrack, 2)
+
+	local speedFill = Instance.new("Frame")
+	speedFill.Size = UDim2.new(0, 0, 1, 0)
+	speedFill.BackgroundColor3 = ACCENT
+	speedFill.BorderSizePixel = 0
+	speedFill.Parent = speedTrack
+	corner(speedFill, 2)
+
+	local speedKnob = Instance.new("Frame")
+	speedKnob.AnchorPoint = Vector2.new(0.5, 0.5)
+	speedKnob.Position = UDim2.new(0, 0, 0.5, 0)
+	speedKnob.Size = UDim2.fromOffset(12, 12)
+	speedKnob.BackgroundColor3 = Color3.new(1, 1, 1)
+	speedKnob.BorderSizePixel = 0
+	speedKnob.ZIndex = 3
+	speedKnob.Parent = speedTrack
+	corner(speedKnob, 6)
+	stroke(speedKnob, 0.35, 1, ACCENT)
+
+	-- controls
+	local loopBtn = button(root, {
+		Text = "LOOP", TextSize = 10, Color = COLORS.inner,
+		TextColor = COLORS.sub,
+		Position = UDim2.fromOffset(136, 94),
+		Size = UDim2.fromOffset(82, 26), Radius = 8,
+	})
+	local loopStroke = stroke(loopBtn, 0.92, 1)
+
+	local pauseBtn = button(root, {
+		Text = "PAUSE", TextSize = 9, Color = COLORS.inner,
+		TextColor = COLORS.text,
+		Position = UDim2.fromOffset(224, 94),
+		Size = UDim2.fromOffset(52, 26), Radius = 8,
+	})
+
+	local restartBtn = button(root, {
+		Text = "RST", TextSize = 9, Color = COLORS.inner,
+		TextColor = COLORS.text,
+		Position = UDim2.fromOffset(282, 94),
+		Size = UDim2.fromOffset(44, 26), Radius = 8,
+	})
+
+	local prevBtn = button(root, {
+		Text = "<", TextSize = 14, Color = COLORS.inner,
+		TextColor = COLORS.text,
+		Position = UDim2.fromOffset(332, 94),
+		Size = UDim2.fromOffset(26, 26), Radius = 8,
+	})
+
+	local nextBtn = button(root, {
+		Text = ">", TextSize = 14, Color = COLORS.inner,
+		TextColor = COLORS.text,
+		Position = UDim2.fromOffset(364, 94),
+		Size = UDim2.fromOffset(26, 26), Radius = 8,
+	})
+
+	local copyBtn = button(root, {
+		Text = "ID", TextSize = 9, Color = COLORS.inner,
+		TextColor = COLORS.text,
+		Position = UDim2.fromOffset(396, 94),
+		Size = UDim2.fromOffset(36, 26), Radius = 8,
+	})
+
+	local stopBtn = button(root, {
+		Text = "STOP", TextSize = 11, Color = ACCENT,
+		TextColor = COLORS.black,
+		Position = UDim2.new(1, -116, 0, 94),
+		Size = UDim2.fromOffset(104, 26), Radius = 8,
+	})
+
+	local favBtn = button(root, {
+		Text = "★", TextSize = 15, Color = COLORS.black, Transparency = 1,
+		TextColor = Color3.fromRGB(150, 150, 150),
+		Position = UDim2.new(1, -62, 0, 8),
+		Size = UDim2.fromOffset(22, 22), Radius = 6,
+	})
+
+	local closeBtn = button(root, {
+		Text = "×", TextSize = 15, Color = COLORS.black, Transparency = 1,
+		TextColor = Color3.fromRGB(150, 150, 150),
+		Position = UDim2.new(1, -34, 0, 8),
+		Size = UDim2.fromOffset(22, 22), Radius = 6,
+	})
+
+	local function hover(btn, base, hot)
+		btn.MouseEnter:Connect(function()
+			tween(btn, { BackgroundColor3 = hot }, 0.14)
+		end)
+		btn.MouseLeave:Connect(function()
+			tween(btn, { BackgroundColor3 = base }, 0.2)
+		end)
+	end
+
+	hover(pauseBtn, COLORS.inner, COLORS.cardHover)
+	hover(restartBtn, COLORS.inner, COLORS.cardHover)
+	hover(prevBtn, COLORS.inner, COLORS.cardHover)
+	hover(nextBtn, COLORS.inner, COLORS.cardHover)
+	hover(copyBtn, COLORS.inner, COLORS.cardHover)
+	hover(stopBtn, ACCENT, ACCENT:Lerp(Color3.new(1, 1, 1), 0.18))
+
+	loopBtn.MouseEnter:Connect(function()
+		if not Hub.settings.loop then loopStroke.Transparency = 0.55 end
+	end)
+	loopBtn.MouseLeave:Connect(function()
+		PlaybackBar.paintLoop()
+	end)
+
+	favBtn.MouseEnter:Connect(function()
+		favBtn.TextColor3 = COLORS.gold
+	end)
+	favBtn.MouseLeave:Connect(function()
+		PlaybackBar.paintFav()
+	end)
+
+	closeBtn.MouseEnter:Connect(function()
+		closeBtn.TextColor3 = Color3.new(1, 1, 1)
+	end)
+	closeBtn.MouseLeave:Connect(function()
+		closeBtn.TextColor3 = Color3.fromRGB(150, 150, 150)
+	end)
+
+	-- slider: press anywhere on the strip, drag to scrub
+	local speedDragging = false
+
+	local function commitSpeed(input)
+		local width = math.max(1, speedTrack.AbsoluteSize.X)
+		local rel = math.clamp((input.Position.X - speedTrack.AbsolutePosition.X) / width, 0, 1)
+		applySpeed(SPEED_MIN + rel * (SPEED_MAX - SPEED_MIN))
+		PlaybackBar.paintSpeed()
+	end
+
+	speedHit.InputBegan:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1
+			and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+
+		speedDragging = true
+		commitSpeed(input)
+
+		local moveConn, endConn
+		moveConn = UserInputService.InputChanged:Connect(function(move)
+			if not speedDragging then return end
+			if move.UserInputType == Enum.UserInputType.MouseMovement
+				or move.UserInputType == Enum.UserInputType.Touch then
+				commitSpeed(move)
+			end
+		end)
+		endConn = UserInputService.InputEnded:Connect(function(done)
+			if done.UserInputType ~= input.UserInputType then return end
+			speedDragging = false
+			if moveConn then moveConn:Disconnect() end
+			if endConn then endConn:Disconnect() end
+		end)
+	end)
+
+	-- hand the pieces to the controller
+	PlaybackBar.root = root
+	PlaybackBar.scale = uiscale
+	PlaybackBar.viewport = viewport
+	PlaybackBar.title = title
+	PlaybackBar.meta = meta
+	PlaybackBar.time = timeLabel
+	PlaybackBar.fill = progressFill
+	PlaybackBar.badge = badge
+	PlaybackBar.badgeText = badgeText
+	PlaybackBar.speedFill = speedFill
+	PlaybackBar.speedKnob = speedKnob
+	PlaybackBar.speedValue = speedValue
+	PlaybackBar.loopBtn = loopBtn
+	PlaybackBar.loopStroke = loopStroke
+	PlaybackBar.pauseBtn = pauseBtn
+	PlaybackBar.favBtn = favBtn
+
+	-- wiring
+	loopBtn.Activated:Connect(function()
+		Hub.settings.loop = not Hub.settings.loop
+		if Hub.playing then
+			pcall(function() Hub.playing.track.Looped = Hub.settings.loop end)
+		end
+		Persist.save("configs")
+		PlaybackBar.paintLoop()
+	end)
+
+	pauseBtn.Activated:Connect(function()
+		PlaybackBar.togglePause()
+	end)
+
+	restartBtn.Activated:Connect(function()
+		if not Hub.playing then return end
+		pcall(function() Hub.playing.track.TimePosition = 0 end)
+	end)
+
+	prevBtn.Activated:Connect(function() PlaybackBar.cycle(-1) end)
+	nextBtn.Activated:Connect(function() PlaybackBar.cycle(1) end)
+
+	favBtn.Activated:Connect(function()
+		local item = PlaybackBar.item
+		if not item then return end
+		local now = not Hub.favorites[item]
+		Hub.favorites[item] = now or nil
+		setFavOrder(item, now)
+		Persist.save("emotes")
+		refreshStyles()
+		rebuildGrids()
+		PlaybackBar.paintFav()
+	end)
+
+	copyBtn.Activated:Connect(function()
+		local item = PlaybackBar.item
+		if not item then return end
+		local id = tostring(previewAnimId(item))
+		local ok, copied = pcall(function() return syde:SetClipboard(id) end)
+		if ok and copied then
+			toast("Copied " .. id)
+		else
+			toast("Could not copy")
+		end
+	end)
+
+	stopBtn.Activated:Connect(function()
+		stopEmote()
+	end)
+
+	closeBtn.Activated:Connect(function()
+		-- hiding the bar must not leave a frozen emote behind
+		if playbackPaused then
+			PlaybackBar.togglePause()
+		end
+		PlaybackBar.dismissed = true
+		PlaybackBar.hide()
+	end)
+
+	return gui
+end
+
+function PlaybackBar.fit()
+	local camera = workspace.CurrentCamera
+	if not camera then return end
+	local size = camera.ViewportSize
+	if PlaybackBar.viewportSize == size then return end
+	PlaybackBar.viewportSize = size
+	if PlaybackBar.scale then
+		PlaybackBar.scale.Scale = math.clamp((size.X - 48) / PANEL_WIDTH, 0.55, 1)
+	end
+end
+
+function PlaybackBar.paintSpeed()
+	local span = SPEED_MAX - SPEED_MIN
+	local ratio = math.clamp((Hub.settings.speed - SPEED_MIN) / span, 0, 1)
+	if PlaybackBar.speedFill then
+		PlaybackBar.speedFill.Size = UDim2.new(ratio, 0, 1, 0)
+	end
+	if PlaybackBar.speedKnob then
+		PlaybackBar.speedKnob.Position = UDim2.new(ratio, 0, 0.5, 0)
+	end
+	if PlaybackBar.speedValue then
+		PlaybackBar.speedValue.Text = string.format("%.2f×", Hub.settings.speed)
+	end
+	PlaybackBar.speedShown = Hub.settings.speed
+end
+
+function PlaybackBar.paintLoop()
+	local on = Hub.settings.loop ~= false
+	if PlaybackBar.loopBtn then
+		PlaybackBar.loopBtn.TextColor3 = on and ACCENT or COLORS.sub
+		PlaybackBar.loopBtn.BackgroundColor3 = on
+			and Color3.fromRGB(42, 26, 36) or COLORS.inner
+	end
+	if PlaybackBar.loopStroke then
+		PlaybackBar.loopStroke.Color = on and ACCENT or Color3.new(1, 1, 1)
+		PlaybackBar.loopStroke.Transparency = on and 0.45 or 0.92
+	end
+	PlaybackBar.loopShown = Hub.settings.loop
+end
+
+function PlaybackBar.paintPause()
+	local paused = playbackPaused
+	if PlaybackBar.pauseBtn then
+		PlaybackBar.pauseBtn.Text = paused and "PLAY" or "PAUSE"
+		PlaybackBar.pauseBtn.TextColor3 = paused and ACCENT or COLORS.text
+	end
+	if PlaybackBar.badge then
+		PlaybackBar.badge.BackgroundColor3 = paused and Color3.fromRGB(38, 38, 42) or ACCENT
+		PlaybackBar.badge.BackgroundTransparency = paused and 0.2 or 0.78
+	end
+	if PlaybackBar.badgeText then
+		PlaybackBar.badgeText.Text = paused and "PAUSED" or "LIVE"
+		PlaybackBar.badgeText.TextColor3 = paused and COLORS.sub or ACCENT
+	end
+	PlaybackBar.pausedShown = paused
+end
+
+function PlaybackBar.paintFav()
+	local item = PlaybackBar.item
+	if not item or not PlaybackBar.favBtn then return end
+	PlaybackBar.favBtn.TextColor3 = Hub.favorites[item]
+		and COLORS.gold or Color3.fromRGB(150, 150, 150)
+end
+
+function PlaybackBar.paintInfo()
+	local item = PlaybackBar.item
+	if not item then return end
+	if PlaybackBar.title then
+		PlaybackBar.title.Text = itemName(item)
+	end
+	if PlaybackBar.meta then
+		local value = itemValue(item)
+		PlaybackBar.meta.Text = (value == "Custom" and "custom emote" or value)
+			.. "   ·   " .. tostring(previewAnimId(item))
+	end
+	PlaybackBar.paintFav()
+end
+
+function PlaybackBar.paintProgress(track)
+	local position, length = 0, 0
+	if track then
+		local okPos, value = pcall(function() return track.TimePosition end)
+		if okPos then position = value or 0 end
+		local okLen, total = pcall(function() return track.Length end)
+		if okLen then length = total or 0 end
+	end
+
+	local ratio = 0
+	if length > 0.01 then
+		ratio = math.clamp(position / length, 0, 1)
+	end
+	if PlaybackBar.fill then
+		PlaybackBar.fill.Size = UDim2.new(ratio, 0, 1, 0)
+	end
+	if PlaybackBar.time then
+		PlaybackBar.time.Text = string.format("%.1fs / %.1fs", position, length)
+	end
+end
+
+function PlaybackBar.togglePause()
+	if not Hub.playing then return end
+	playbackPaused = not playbackPaused
+	pcall(function()
+		Hub.playing.track:AdjustSpeed(playbackPaused and 0 or Hub.settings.speed)
+	end)
+	PlaybackBar.paintPause()
+end
+
+function PlaybackBar.cycle(delta)
+	local list = emoteItems()
+	if #list == 0 then list = Hub.emotes end
+	if #list == 0 then return end
+
+	local current = PlaybackBar.item
+	local index = 0
+	for position, entry in ipairs(list) do
+		if entry == current then
+			index = position
+			break
+		end
+	end
+	-- when the playing emote is not in the visible list, next starts at the
+	-- top and prev starts at the bottom
+	if index == 0 then
+		index = delta > 0 and 0 or 1
+	end
+
+	local nextIndex = ((index - 1 + delta) % #list) + 1
+	playEmote(list[nextIndex], true)
+end
+
+function PlaybackBar.unmountPreview()
+	local viewport = PlaybackBar.viewport
+	if not viewport then return end
+	for _, child in ipairs(viewport:GetChildren()) do
+		pcall(function() child:Destroy() end)
+	end
+end
+
+function PlaybackBar.mountPreview(item)
+	PlaybackBar.unmountPreview()
+	if not PlaybackBar.viewport or not item then return end
+
+	local template = buildTemplate()
+	if not template then return end
+	pcall(attachPreview, PlaybackBar.viewport, template, item, 0)
+	template:Destroy()
+end
+
+function PlaybackBar.refreshPreview()
+	if PlaybackBar.item then
+		PlaybackBar.mountPreview(PlaybackBar.item)
+	end
+end
+
+function PlaybackBar.show(item)
+	PlaybackBar.item = item
+	PlaybackBar.dismissed = false
+
+	-- undo the previous fade-out before anything is measured or painted
+	restorePanel(PlaybackBar.base)
+
+	PlaybackBar.mountPreview(item)
+	PlaybackBar.paintInfo()
+	PlaybackBar.paintSpeed()
+	PlaybackBar.paintLoop()
+	PlaybackBar.paintPause()
+
+	local root = PlaybackBar.root
+	if not root then return end
+
+	-- capture the natural values now, before the fade-in knocks them to 1
+	PlaybackBar.base = snapshotPanel(root)
+
+	root.Visible = true
+	root.Position = UDim2.new(0.5, 0, 1, -PANEL_BOTTOM + 20)
+	fadePanel(root, 0.22, "in")
+	TweenService:Create(root,
+		TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+		{ Position = UDim2.new(0.5, 0, 1, -PANEL_BOTTOM) }):Play()
+end
+
+function PlaybackBar.hide()
+	if not PlaybackBar.item then return end
+	PlaybackBar.item = nil
+
+	local root = PlaybackBar.root
+	if not root then return end
+
+	fadePanel(root, 0.16, "out")
+	TweenService:Create(root,
+		TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+		{ Position = UDim2.new(0.5, 0, 1, -PANEL_BOTTOM + 16) }):Play()
+
+	task.delay(0.2, function()
+		if PlaybackBar.item ~= nil then return end
+		root.Visible = false
+		PlaybackBar.unmountPreview()
+	end)
+end
+
+function PlaybackBar.reset()
+	PlaybackBar.item = nil
+	PlaybackBar.lastTrack = nil
+	PlaybackBar.dismissed = false
+	PlaybackBar.viewportSize = nil
+	restorePanel(PlaybackBar.base)
+	if PlaybackBar.root then
+		PlaybackBar.root.Visible = false
+	end
+	PlaybackBar.unmountPreview()
+end
+
+function PlaybackBar.tick()
+	PlaybackBar.fit()
+
+	local playing = Hub.playing
+	local track = playing and playing.track
+
+	-- a fresh track means a fresh emote: a bar the user dismissed comes back
+	if track ~= PlaybackBar.lastTrack then
+		PlaybackBar.lastTrack = track
+		PlaybackBar.dismissed = false
+	end
+
+	if playing and not PlaybackBar.dismissed then
+		if PlaybackBar.item ~= playing.item then
+			if PlaybackBar.item then
+				-- switching emotes should not replay the entry animation
+				PlaybackBar.item = playing.item
+				PlaybackBar.mountPreview(playing.item)
+				PlaybackBar.paintInfo()
+				PlaybackBar.paintPause()
+			else
+				PlaybackBar.show(playing.item)
+			end
+		end
+
+		PlaybackBar.paintProgress(track)
+		if PlaybackBar.speedShown ~= Hub.settings.speed then
+			PlaybackBar.paintSpeed()
+		end
+		if PlaybackBar.loopShown ~= Hub.settings.loop then
+			PlaybackBar.paintLoop()
+		end
+		if PlaybackBar.pausedShown ~= playbackPaused then
+			PlaybackBar.paintPause()
+		end
+	elseif PlaybackBar.item then
+		PlaybackBar.hide()
+	end
+end
+
+buildPlaybackBar()
+table.insert(hubConnections, RunService.Heartbeat:Connect(function()
+	if hubRunning then
+		PlaybackBar.tick()
+	end
+end))
+
+---------------------------------------------------------------------
 -- TAB: PACKS
 ---------------------------------------------------------------------
 
@@ -2952,6 +3732,7 @@ settingsDropdown(settingsPage, {
 		-- the clones are baked with the current mode, so they have to be rebuilt
 		if emoteGrid then emoteGrid:rebuild() end
 		if bundleGrid then bundleGrid:rebuild() end
+		PlaybackBar.refreshPreview()
 	end,
 })
 
@@ -2975,6 +3756,20 @@ settingsTab:Toggle({
 	end,
 })
 
+settingsTab:Toggle({
+	Title = "Loop Playback",
+	Description = "keep the emote running when it reaches the end",
+	Value = Hub.settings.loop ~= false,
+	CallBack = function(value)
+		Hub.settings.loop = value
+		if Hub.playing then
+			pcall(function() Hub.playing.track.Looped = value end)
+		end
+		Persist.save("configs")
+		PlaybackBar.paintLoop()
+	end,
+})
+
 settingsTab:Slider({
 	Title = "Playback Speed",
 	Sliders = {
@@ -2984,20 +3779,7 @@ settingsTab:Slider({
 			Range = { 0.25, 2 },
 			StarterValue = Hub.settings.speed,
 			CallBack = function(value)
-				Hub.settings.speed = value
-				Persist.save("configs")
-				if Hub.playing then
-					pcall(function() Hub.playing.track:AdjustSpeed(value) end)
-				end
-				for _, entry in ipairs(livePreviews) do
-					for _, descendant in ipairs(entry.model:GetDescendants()) do
-						if descendant:IsA("Animator") then
-							for _, track in ipairs(descendant:GetPlayingAnimationTracks()) do
-								pcall(function() track:AdjustSpeed(value) end)
-							end
-						end
-					end
-				end
+				applySpeed(value)
 			end,
 		},
 	},
@@ -3228,6 +4010,7 @@ local function exportConfig()
 			spin = Hub.settings.spin,
 			stopOnMove = Hub.settings.stopOnMove,
 			speed = Hub.settings.speed,
+			loop = Hub.settings.loop,
 			watch = Hub.settings.watch,
 			notifyPos = Hub.settings.notifyPos,
 		},
@@ -3402,7 +4185,7 @@ settingsTab:Button({
 
 		local defaults = {
 			mode = "My Character", spin = true, stopOnMove = true,
-			speed = 1, watch = true, notifyPos = "bottom-right",
+			speed = 1, loop = true, watch = true, notifyPos = "bottom-right",
 		}
 		for key, value in pairs(defaults) do
 			Hub.settings[key] = value
@@ -3453,6 +4236,7 @@ settingsTab:Paragraph({
 
 local function handleCharacter(isRespawn)
 	stopEmote()
+	PlaybackBar.reset()
 	Hub.equipped = nil
 	for index = #livePreviews, 1, -1 do
 		table.remove(livePreviews, index)
@@ -3580,6 +4364,12 @@ getgenv().LarpAnimationsCleanup = function()
 	if root then
 		pcall(function() root:Destroy() end)
 	end
+
+	local core = (gethui and gethui()) or game:GetService("CoreGui")
+	local overlay = core:FindFirstChild(APP_NAME .. "_Overlay")
+	if overlay then
+		pcall(function() overlay:Destroy() end)
+	end
 end
 
 -- older builds registered AnimHubCleanup; keep the alias so a previous copy
@@ -3611,6 +4401,7 @@ local api = {
 	remove = Hub.removeEmote,
 	ignore = Hub.ignoreEmote,
 	notify = Notify.spawn,
+	bar = PlaybackBar,
 	destroy = getgenv().LarpAnimationsCleanup,
 	notifyPosition = function(key)
 		Hub.settings.notifyPos = key

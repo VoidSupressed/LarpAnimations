@@ -30,7 +30,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/VoidSupressed/LarpAni
 
 **Configs**
 - Preview model: `My Character` or `Silhouette`
-- Spin, stop-on-move, playback speed
+- Spin, stop-on-move, loop, playback speed
 - Notification position: 4 corners, 4 edges, or inside the syde window
 - Watcher toggle, add-by-id, clear custom emotes, forget ignored ids
 - Discord / GitHub buttons
@@ -42,6 +42,15 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/VoidSupressed/LarpAni
 - Detects any animation that is not already in the list and shows a notification
 - One notification at a time, draggable, fades out without sliding
 - `Add` / `Ignore` — ignore is remembered, so it never asks twice
+
+**Playback bar**
+- Floats at the bottom center of the screen whenever an emote is running
+- Live 3D preview of the emote, with a `LIVE` / `PAUSED` badge
+- Progress bar with elapsed / total time for the current cycle
+- Speed slider (`0.25×` – `2×`) that also drives the card previews
+- `Loop`, `Pause`, `Restart`, previous / next emote, favourite, copy id, and a big `STOP`
+- The `×` dismisses the bar for that emote without stopping it; a new emote brings it back
+- Scales itself down on narrow screens and follows the compact syde card styling
 
 ---
 
@@ -58,7 +67,7 @@ LarpAnimations/
   Packs/
     selected.json      the movement pack in use
   Configs/
-    hub.json           preview mode, toggles, speed, notification slot
+    hub.json           preview mode, toggles, speed, loop, notification slot
     import.json        optional, used by Paste Config when there is no clipboard
   System/
     interface.json     syde theme (element flags + drawer values)
@@ -98,6 +107,7 @@ Hub de emotes/animações para Roblox, 100% construído em cima da lib **syde**.
 
 - **Emotes**: cards com preview 3D do seu personagem, favoritos (mais recente primeiro), filtros, busca, adicionar por id
 - **Packs**: troca os ids de run/walk/jump/fall/climb/swim/idle dentro do `Animate`, com botão de restaurar os padrões
-- **Configs**: modelo do preview, spin, stop on move, velocidade, posição da notificação, watcher, e toda a parte de armazenamento
+- **Configs**: modelo do preview, spin, stop on move, loop, velocidade, posição da notificação, watcher, e toda a parte de armazenamento
+- **Barra de playback**: flutua no bottom center enquanto um emote toca, com preview 3D ao vivo, progresso, slider de velocidade, loop, pause, restart, anterior/próximo, favorito, copiar id e o botão STOP. O `×` esconde a barra sem parar o emote; o próximo emote traz ela de volta.
 
 Tudo que o hub lembra fica em `LarpAnimations/`, dividido em `Emotes/`, `Packs/`, `Configs/` e `System/` (tema da interface + autoload).
