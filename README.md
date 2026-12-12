@@ -16,7 +16,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/VoidSupressed/LarpAni
 - Grid of animation cards, each one previewed on a spinning clone of your character
 - Click a card to play the emote on your real character, click again to stop
 - Star a card to favourite it — the newest favourite goes to the top of the list
-- Filter by `All` / `Free` / `Paid` / `Fav`, search with a debounce, footer shows the visible count
+- Filter by `All` / `Free` / `Paid` / `Fav`, search with a debounce (matches name, price and id), footer shows the visible count
 - Long list with a single scrolling frame, no pagination
 - Add your own animation by asset id (any `rbxassetid://` link is cleaned down to the id)
 - Custom cards carry a small `×` next to the star: one click removes that emote and forgets its favourite

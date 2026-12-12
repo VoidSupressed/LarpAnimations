@@ -12,6 +12,14 @@
 	  * Configs can switch the preview between silhouette and your
 	    character, change speed, and add emotes by asset id
 
+	Everything it remembers lives under one folder:
+
+	  LarpAnimations/
+	    Emotes/   custom ids, favourites, ignored ids
+	    Packs/    the movement pack in use
+	    Configs/  preview mode, toggles, speed, notification slot
+	    System/   syde theme, autoload flag and the boot caches
+
 	Toggle the window with RightShift (Syde default).
 ]]
 
@@ -2614,8 +2622,15 @@ local function emoteItems()
 		if Hub.filter == "Paid" and isFree(item) then pass = false end
 		if Hub.filter == "Favorites" and not Hub.favorites[item] then pass = false end
 		if pass and Hub.search ~= "" then
-			local haystack = string.lower(itemName(item) .. " " .. itemValue(item))
-			if not string.find(haystack, Hub.search, 1, true) then pass = false end
+			local id = type(item.A) == "string" and item.A or ""
+			local haystack = string.lower(itemName(item) .. " " .. itemValue(item) .. " " .. id)
+			if not string.find(haystack, Hub.search, 1, true) then
+				-- a pasted rbxassetid:// link still lands on the right card
+				local digits = cleanId(Hub.search)
+				if digits == "" or not string.find(haystack, digits, 1, true) then
+					pass = false
+				end
+			end
 		end
 		if pass then out[#out + 1] = item end
 	end
@@ -2867,7 +2882,18 @@ settingsTab:TextInput({
 			toast("That doesn't look like an asset id")
 			return
 		end
-		Hub.addEmote(id)
+		local entry = Hub.addEmote(id)
+		if not entry then return end
+
+		-- the marketplace knows the real name, the card should not stay "Animation <id>"
+		task.spawn(function()
+			local name = resolveAnimName(id)
+			if name and name ~= "" and name ~= entry.N then
+				entry.N = name
+				Persist.save("emotes")
+				rebuildGrids()
+			end
+		end)
 	end,
 })
 
@@ -3234,6 +3260,13 @@ settingsTab:Button({
 		Persist.pendingPack = nil
 		Hub.search = ""
 
+		-- ignored ids can be offered again, the default animations stay silent
+		for id in pairs(knownIds) do
+			if not defaultIds[id] then knownIds[id] = nil end
+		end
+
+		stopEmote()
+
 		local defaults = {
 			mode = "My Character", spin = true, stopOnMove = true,
 			speed = 1, watch = true, notifyPos = "bottom-right",
@@ -3461,6 +3494,14 @@ local api = {
 		Persist.savePacks()
 		Persist.saveConfig()
 		Persist.saveInterface()
+	end,
+	export = exportConfig,
+	reloadSettings = function()
+		local data = Storage.read(FS.configs .. "/hub.json")
+		if not data then return false end
+		Persist.applyConfig(data, true)
+		rebuildGrids()
+		return true
 	end,
 }
 
