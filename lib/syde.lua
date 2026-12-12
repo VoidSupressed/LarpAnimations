@@ -18,6 +18,30 @@ local player =          game:GetService('Players')
 local textservice =     game:GetService('TextService')
 local coregui =         (gethui and gethui()) or game:GetService("CoreGui")
 
+-- the shipped Paragraph template nested its title under a child called
+-- "Frame" in older asset revisions; newer ones keep the label somewhere else.
+-- resolve both instead of assuming, otherwise every Paragraph errors
+local function paragraphTitleLabel(para)
+	local holder = para:FindFirstChild("Frame")
+	local label = holder and (holder:FindFirstChild("title") or holder:FindFirstChild("Title"))
+	if label then return label end
+	label = para:FindFirstChild("title") or para:FindFirstChild("Title")
+	if label then return label end
+	for _, descendant in ipairs(para:GetDescendants()) do
+		if descendant.Name == "title" or descendant.Name == "Title" then
+			return descendant
+		end
+	end
+	return nil
+end
+
+local function paragraphContentLabel(para)
+	return para:FindFirstChild("Content")
+		or para:FindFirstChild("ContentLabel")
+		or para:FindFirstChild("Desc")
+		or para:FindFirstChild("Text")
+end
+
 -- update check
 local update = false
 if update then
@@ -5971,39 +5995,44 @@ function syde:Init(library)
 				local Para = window.settings.pages.page.Paragraph:Clone()
 				Para.Visible = true
 				Para.Parent = Page
-				Para.Frame.title.Text = ParaData.Title
-				Para.Content.Text = ParaData.Content
+				local paraTitle = paragraphTitleLabel(Para)
+				if paraTitle then paraTitle.Text = ParaData.Title end
 
-				Para.Content.Size = UDim2.new(1, -20, 0, Para.Content.TextBounds.Y)
-				--	Para.Size = UDim2.new(1, -35, 0, Para.Content.Size.Y.Offset + 200)
+				local content = paragraphContentLabel(Para)
+				if content then
+					content.Text = ParaData.Content
+					content.Size = UDim2.new(1, -20, 0, content.TextBounds.Y)
 
-				local function updateSize()
-					local textSize = textservice:GetTextSize(
-						Para.Content.Text,
-						Para.Content.TextSize,
-						Para.Content.Font,
-						Vector2.new(Para.Content.AbsoluteSize.X, math.huge) -- Allows vertical expansion
-					)
+					local function updateSize()
+						local textSize = textservice:GetTextSize(
+							content.Text,
+							content.TextSize,
+							content.Font,
+							Vector2.new(content.AbsoluteSize.X, math.huge) -- Allows vertical expansion
+						)
 
-					local newDescSize = UDim2.new(1, -20, 0, textSize.Y)
-					local newButtonSize = UDim2.new(Para.Size.X.Scale, Para.Size.X.Offset, 0, textSize.Y + 120) -- Adding extra padding
+						local newDescSize = UDim2.new(1, -20, 0, textSize.Y)
+						local newButtonSize = UDim2.new(Para.Size.X.Scale, Para.Size.X.Offset, 0, textSize.Y + 120) -- Adding extra padding
 
-					local descTween = tweenservice:Create(Para.Content, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = newDescSize })
-					descTween:Play()
+						local descTween = tweenservice:Create(content, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = newDescSize })
+						descTween:Play()
 
-					local buttonTween = tweenservice:Create(Para, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = newButtonSize })
-					buttonTween:Play()
+						local buttonTween = tweenservice:Create(Para, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = newButtonSize })
+						buttonTween:Play()
+					end
+
+					updateSize()
+
+					content:GetPropertyChangedSignal("TextBounds"):Connect(updateSize)
 				end
-
-				updateSize()
-
-				Para.Content:GetPropertyChangedSignal("TextBounds"):Connect(updateSize)
 
 				local ParagraphSettings = {}
 
 				function ParagraphSettings:Set(text, title)
-					Para.Frame.title.Text = title
-					Para.Content.Text = text
+					local paraTitle = paragraphTitleLabel(Para)
+					if paraTitle then paraTitle.Text = title end
+					local content = paragraphContentLabel(Para)
+					if content then content.Text = text end
 				end
 
 				ParagraphSettings.Instance = Para
@@ -8774,34 +8803,37 @@ function syde:Init(library)
 			local Para = pages.page.Paragraph:Clone()
 			Para.Visible = true
 			Para.Parent = Page
-			Para.Frame.title.Text = ParaData.Title
-			Para.Content.Text = ParaData.Content
+			local paraTitle = paragraphTitleLabel(Para)
+			if paraTitle then paraTitle.Text = ParaData.Title end
 			Para:SetAttribute("Searchable", true)
 
-			Para.Content.Size = UDim2.new(1, -20, 0, Para.Content.TextBounds.Y)
-			--	Para.Size = UDim2.new(1, -35, 0, Para.Content.Size.Y.Offset + 200)
+			local content = paragraphContentLabel(Para)
+			if content then
+				content.Text = ParaData.Content
+				content.Size = UDim2.new(1, -20, 0, content.TextBounds.Y)
 
-			local function updateSize()
-				local textSize = textservice:GetTextSize(
-					Para.Content.Text,
-					Para.Content.TextSize,
-					Para.Content.Font,
-					Vector2.new(Para.Content.AbsoluteSize.X, math.huge) -- Allows vertical expansion
-				)
+				local function updateSize()
+					local textSize = textservice:GetTextSize(
+						content.Text,
+						content.TextSize,
+						content.Font,
+						Vector2.new(content.AbsoluteSize.X, math.huge) -- Allows vertical expansion
+					)
 
-				local newDescSize = UDim2.new(1, -20, 0, textSize.Y)
-				local newButtonSize = UDim2.new(Para.Size.X.Scale, Para.Size.X.Offset, 0, textSize.Y + 120) -- Adding extra padding
+					local newDescSize = UDim2.new(1, -20, 0, textSize.Y)
+					local newButtonSize = UDim2.new(Para.Size.X.Scale, Para.Size.X.Offset, 0, textSize.Y + 120) -- Adding extra padding
 
-				local descTween = tweenservice:Create(Para.Content, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = newDescSize })
-				descTween:Play()
+					local descTween = tweenservice:Create(content, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = newDescSize })
+					descTween:Play()
 
-				local buttonTween = tweenservice:Create(Para, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = newButtonSize })
-				buttonTween:Play()
+					local buttonTween = tweenservice:Create(Para, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = newButtonSize })
+					buttonTween:Play()
+				end
+
+				updateSize()
+
+				content:GetPropertyChangedSignal("TextBounds"):Connect(updateSize)
 			end
-
-			updateSize()
-
-			Para.Content:GetPropertyChangedSignal("TextBounds"):Connect(updateSize)
 		end
 
 		function initelement:Label(Text, Alignment)

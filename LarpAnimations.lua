@@ -47,6 +47,10 @@ local SYDE_FALLBACK_URL = "https://raw.githubusercontent.com/essencejs/syde/refs
 -- the cache is older than this, so reloading the hub is instant
 local SYDE_CACHE_TTL = 15 * 60
 
+-- bump this whenever lib/syde.lua changes: a re-executed script must not keep
+-- running the previous source that getgenv is still holding
+local SYDE_REVISION = 2
+
 ---------------------------------------------------------------------
 -- BOOT CACHE
 ---------------------------------------------------------------------
@@ -188,7 +192,8 @@ end
 local function fetchSydeSource()
 	local cached = BOOT.sydeSource
 	local age = os.time() - (tonumber(BOOT.sydeFetchedAt) or 0)
-	if type(cached) == "string" and #cached > 10000 and age < SYDE_CACHE_TTL then
+	if type(cached) == "string" and #cached > 10000 and age < SYDE_CACHE_TTL
+		and tonumber(BOOT.sydeRevision) == SYDE_REVISION then
 		return cached
 	end
 
@@ -215,6 +220,7 @@ local function fetchSydeSource()
 
 	BOOT.sydeSource = source
 	BOOT.sydeFetchedAt = os.time()
+	BOOT.sydeRevision = SYDE_REVISION
 	writeSydeDiskCache(source)
 	return source
 end
