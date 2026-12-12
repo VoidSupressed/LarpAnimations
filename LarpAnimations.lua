@@ -2,7 +2,7 @@
 	LarpAnimations  ·  v1.0
 	------------------------------------------------------------------
 	Emote browser with live 3D previews, built on top of the Syde UI
-	library (fetched from its raw GitHub source at runtime).
+	library (vendored at lib/syde.lua and loaded from this repo at runtime).
 
 	  * grid of cards, each one running the emote on a clone of your
 	    own character inside its own ViewportFrame
