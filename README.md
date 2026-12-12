@@ -1,0 +1,94 @@
+# LarpAnimations
+
+An animation hub for Roblox, built entirely on top of the [syde](https://github.com/essencejs/syde) UI library.
+
+Three tabs — **Emotes**, **Packs**, **Configs** — a grid of cards with live 3D previews of your own avatar, favourites, filters, and a watcher that offers to save any animation you play yourself.
+
+```
+loadstring(game:HttpGet("https://raw.githubusercontent.com/VoidSupressed/LarpAnimations/main/LarpAnimations.lua"))()
+```
+
+---
+
+## What it does
+
+**Emotes**
+- Grid of animation cards, each one previewed on a spinning clone of your character
+- Click a card to play the emote on your real character, click again to stop
+- Star a card to favourite it — the newest favourite goes to the top of the list
+- Filter by `All` / `Free` / `Paid` / `Fav`, search with a debounce, footer shows the visible count
+- Long list with a single scrolling frame, no pagination
+- Add your own animation by asset id (any `rbxassetid://` link is cleaned down to the id)
+
+**Packs**
+- Core movement bundles: run / walk / jump / fall / climb / swim / idle swapped inside the `Animate` script
+- Equip a pack, or restore the original ids in one click
+- The equipped pack is remembered and re-applied on respawn
+
+**Configs**
+- Preview model: `My Character` or `Silhouette`
+- Spin, stop-on-move, playback speed
+- Notification position: 4 corners, 4 edges, or inside the syde window
+- Watcher toggle, add-by-id, clear custom emotes, forget ignored ids
+- Discord / GitHub buttons
+- Storage controls: save everything, save / load / autoload the interface theme, reload saved settings, reset hub data
+
+**Watcher**
+- Detects any animation that is not already in the list and shows a notification
+- One notification at a time, draggable, fades out without sliding
+- `Add` / `Ignore` — ignore is remembered, so it never asks twice
+
+---
+
+## Data folder
+
+Everything the hub remembers is written to one folder next to your executor's workspace:
+
+```
+LarpAnimations/
+  Emotes/
+    custom.json        custom emotes you added by id
+    favorites.json     starred cards, newest first
+    ignored.json       ids you tapped Ignore on
+  Packs/
+    selected.json      the movement pack in use
+  Configs/
+    hub.json           preview mode, toggles, speed, notification slot
+  System/
+    interface.json     syde theme (element flags + drawer values)
+    SettingsConfig.lua theme drawer values, syde's own format
+    _autoload.txt      "1" to apply the theme on every boot
+    icon.png           brand mark, converted to png
+    syde_source.lua    library fallback when the raw link is down
+```
+
+The hub reads those files on boot, so favourites, custom emotes, the chosen pack and every toggle survive a rejoin.
+
+`System/` is the interface side: it is meant for theme tweaks. Save it with **Save Interface**, and turn **Interface Autoload** on to have it applied automatically at boot.
+
+---
+
+## Notes
+
+- The UI is 100% syde. The library is fetched at boot from the raw source and cached in memory (15 min TTL) and on disk, so a dead raw link does not brick the hub.
+- Re-executing the script is safe: the previous instance is torn down first (`getgenv().LarpAnimationsCleanup`).
+- Ids are animation assets, not catalog items.
+- The brand icon is downloaded from a signed Discord URL and converted to png through `images.weserv.nl`, because Roblox cannot decode the webp Discord serves. The png is cached, so the link expiring does not matter.
+- RightShift hides the window, the × closes it.
+
+## Links
+
+- Discord: <https://discord.gg/8dFnsMKSGM>
+- GitHub: <https://github.com/VoidSupressed?tab=repositories>
+
+---
+
+## Português
+
+Hub de emotes/animações para Roblox, 100% construído em cima da lib **syde**.
+
+- **Emotes**: cards com preview 3D do seu personagem, favoritos (mais recente primeiro), filtros, busca, adicionar por id
+- **Packs**: troca os ids de run/walk/jump/fall/climb/swim/idle dentro do `Animate`, com botão de restaurar os padrões
+- **Configs**: modelo do preview, spin, stop on move, velocidade, posição da notificação, watcher, e toda a parte de armazenamento
+
+Tudo que o hub lembra fica em `LarpAnimations/`, dividido em `Emotes/`, `Packs/`, `Configs/` e `System/` (tema da interface + autoload).
